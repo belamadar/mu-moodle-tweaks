@@ -1,165 +1,547 @@
 // ==UserScript==
 // @name         Moodle Tweaks
 // @namespace    https://github.com/belamadar/mu-moodle-tweaks
-// @version      Alpha-v2
-// @description  Enhancements for Moodle interface (e.g., hiding items, marking as done, etc.)
+// @version      3.0.0
+// @description  Compact navbar, hidden alerts, a cleaner colour-coded course list and session keep-alive for Maynooth University Moodle
 // @author       belamadar
+// @license      GPL-3.0
 // @match        https://moodle.maynoothuniversity.ie/*
-// @grant        none
+// @exclude      https://moodle.maynoothuniversity.ie/mod/quiz/*
+// @run-at       document-start
+// @noframes
+// @grant        unsafeWindow
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_registerMenuCommand
+// @grant        GM_unregisterMenuCommand
 // @updateURL    https://raw.githubusercontent.com/belamadar/mu-moodle-tweaks/main/Moodle-Tweaks.user.js
 // @downloadURL  https://raw.githubusercontent.com/belamadar/mu-moodle-tweaks/main/Moodle-Tweaks.user.js
 // @supportURL   https://github.com/belamadar/mu-moodle-tweaks/issues
 // ==/UserScript==
 
-
-(function() {
+(function () {
     'use strict';
 
-    // Select the navbar element
-    const navbar = document.querySelector('.fixed-top.navbar');
+    // ---------------------------------------------------------------- CONFIG
 
-    if (navbar) {
-        // Reduce navbar height
-        navbar.style.setProperty('height', '50px', 'important');
-        navbar.style.setProperty('overflow', 'hidden', 'important');
-        navbar.style.setProperty('padding', '5px 0', 'important');
+    const CONFIG = {
+        // Whether each feature is on until you first switch it on the dashboard
+        // card or in the Tampermonkey menu. After that the saved choice wins.
+        defaults: {
+            compactNavbar: true,
+            compactDashboard: true,
+            hideAlerts: true,
+            cleanCourseList: true,
+            courseColours: true,
+            keepAlive: true,
+        },
 
-        // Optionally, reduce font size of navbar items
-        const links = navbar.querySelectorAll('a');
-        links.forEach(link => {
-            link.style.setProperty('font-size', '12px', 'important');
-        });
+        settingsCard: {
+            position: 'top', // of the dashboard's right column: 'top' or 'bottom'
+        },
 
-        // Hide logo if unnecessary
-        const logo = navbar.querySelector('.logo');
-        if (logo) {
-            logo.style.setProperty('height', '30px', 'important');
+        navbar: {
+            height: 36, // px. The theme's own navbar is 120.
+            logoHeight: 26, // px
+            avatarSize: 24, // px
+            iconSize: 16, // px
+            fontSize: 12, // px
+        },
+
+        courseColours: {
+            borderWidth: 10, // px
+            // Full category names as Moodle shows them. Case is ignored. Names must
+            // match completely: "Education" must not also catch "Adult Education".
+            categories: {
+                'Mathematics and Statistics': 'purple',
+                'Education': 'orange',
+                'Computer Science': 'lightblue',
+            },
+            otherCategories: 'red', // null leaves other categories uncoloured
+        },
+
+        keepAlive: {
+            intervalMinutes: 10, // shortened automatically if the session is short
+            retryMinutes: 2, // wait after a failed request
+        },
+    };
+
+    // --------------------------------------------------------------- Helpers
+
+    const LOG_PREFIX = '[Moodle Tweaks]';
+    const MINUTE = 60 * 1000;
+
+    /** Moodle's page configuration. With @grant, page globals are on unsafeWindow. */
+    function moodleConfig() {
+        const page = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
+        return (page.M && page.M.cfg) || null;
+    }
+
+    function whenDomReady(callback) {
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', callback, { once: true });
+        } else {
+            callback();
         }
     }
 
-    // Remove padding/margin below the navbar
-    const pageWrapper = document.querySelector('#page-wrapper');
-    if (pageWrapper) {
-        pageWrapper.style.setProperty('margin-top', '0', 'important');
-        pageWrapper.style.setProperty('padding-top', '0', 'important');
+    function element(tag, className, ...children) {
+        const node = document.createElement(tag);
+        node.className = className;
+        node.append(...children);
+        return node;
     }
 
-    // Remove padding/margin on body or container elements if they exist
-    document.body.style.setProperty('padding-top', '0', 'important');
-    document.body.style.setProperty('margin-top', '0', 'important');
-
-    const mainContainer = document.querySelector('.container-fluid');
-    if (mainContainer) {
-        mainContainer.style.setProperty('margin-top', '0', 'important');
-        mainContainer.style.setProperty('padding-top', '0', 'important');
-    }
-
-    // Adding space below the navbar to avoid content overlap
-    const contentSpacer = document.createElement('div');
-    contentSpacer.style.height = "60px"; // Adjust as needed for enough spacing
-    document.body.insertBefore(contentSpacer, document.body.firstChild);
-
-    // Optionally, try reducing padding/margin on all immediate children of #page-wrapper
-    const children = document.querySelectorAll('#page-wrapper > *');
-    children.forEach(child => {
-        child.style.setProperty('margin-top', '0', 'important');
-        child.style.setProperty('padding-top', '0', 'important');
-    });
-})();
-
-
-(function() {
-    'use strict';
-
-    // Function to remove the user alerts element
-    function removeUserAlerts() {
-        const userAlerts = document.querySelector('.useralerts');
-        if (userAlerts) {
-            userAlerts.style.setProperty('display', 'none', 'important'); // Completely remove the useralerts element
+    /** At document-start even the <html> element may not exist yet. */
+    function whenRootExists(callback) {
+        if (document.documentElement) {
+            callback();
+            return;
         }
+        new MutationObserver((records, observer) => {
+            if (document.documentElement) {
+                observer.disconnect();
+                callback();
+            }
+        }).observe(document, { childList: true });
     }
 
-    // Repeatedly apply modifications to ensure the element is gone
-    const interval = setInterval(() => {
-        removeUserAlerts();
-    }, 500); // Apply changes every 500 milliseconds
+    /** A feature that is only CSS: on adds a <style> element, off removes it. */
+    function cssFeature(css) {
+        const style = document.createElement('style');
+        style.textContent = css;
+        let enabled = false;
+        return {
+            enable() {
+                enabled = true;
+                whenRootExists(() => {
+                    if (enabled) {
+                        (document.head || document.documentElement).append(style);
+                    }
+                });
+            },
+            disable() {
+                enabled = false;
+                style.remove();
+            },
+        };
+    }
 
-    // Set a timeout to clear the interval after a reasonable time (e.g., 30 seconds)
-    setTimeout(() => {
-        clearInterval(interval);
-    }, 30000); // Stop after 30 seconds
-})();
+    // -------------------------------------------------------- Compact navbar
 
-(function() {
-    'use strict';
+    // The theme repeats its 120px navbar height in many rules, so every element
+    // positioned from it is listed here. The prefix limits this to pages that have
+    // the navbar (not login or embedded pages) and outranks the theme's rules.
+    function navbarCss() {
+        const { height, logoHeight, avatarSize, iconSize, fontSize } = CONFIG.navbar;
+        const page = 'body:has(nav.navbar.fixed-top)';
+        return `
+            /* The bar */
+            ${page} .navbar.fixed-top { height: ${height}px; }
+            ${page} .navbar.fixed-top .navbar-brand { padding-top: 0; padding-bottom: 0; }
+            ${page} .navbar.fixed-top .navbar-brand .logo { max-height: ${logoHeight}px; }
+            ${page} .navbar.fixed-top .primary-navigation .navigation,
+            ${page} .navbar.fixed-top .primary-navigation .navigation .nav-link { height: ${height}px; }
+            ${page} .navbar.fixed-top .primary-navigation .navigation .dropdown-submenu .nav-link { height: auto; }
+            ${page} .navbar.fixed-top .nav-link { font-size: ${fontSize}px; }
 
-    // Function to modify the course cards: remove images, color-code borders, clean up icons, and adjust widths
-    function modifyCourseCards() {
-        // Select all course overview cards with the class 'course-listitem'
-        const courseCards = document.querySelectorAll('.course-listitem');
-
-        courseCards.forEach(card => {
-            // Remove the course image if present
-            const courseImage = card.querySelector('.list-view-bgimage');
-            if (courseImage) {
-                courseImage.remove(); // Completely remove the image element
+            ${page} .navbar.fixed-top .navbar-toggler { padding-top: 0; padding-bottom: 0; }
+            ${page} .navbar.fixed-top #usernavigation .nav-link > .icon,
+            ${page} .navbar.fixed-top .navbar-toggler .icon { font-size: ${iconSize}px; }
+            ${page} .navbar.fixed-top #user-menu-toggle :is(.userpicture, .userinitials) {
+                width: ${avatarSize}px;
+                height: ${avatarSize}px;
             }
+            ${page} .navbar.fixed-top .editmode-switch-form label { font-size: 10px; }
+            ${page} .navbar .count-container { top: 2px; margin-top: 0; }
 
-            // Remove the summary icons if present
-            const summaryIcons = card.querySelector('.col-md-4.span4.summary-icons');
-            if (summaryIcons) {
-                summaryIcons.remove(); // Completely remove the summary-icons element
+            /* Menus that open from the bar */
+            ${page} .navbar.fixed-top .dropdown .dropdown-menu { max-height: calc(100vh - ${height}px); }
+            ${page} .navbar .popover-region .popover-region-container { top: ${height}px; }
+            ${page} .simplesearchform .collapse.show,
+            ${page} .simplesearchform .collapsing { height: ${height}px; }
+
+            /* Page content */
+            ${page} #page,
+            ${page} #page.drawers,
+            ${page} > .debuggingmessage { margin-top: ${height}px; }
+
+            /* Side drawers and their buttons */
+            ${page} .drawer.drawer-primary,
+            ${page} [data-region="drawer"] {
+                top: ${height}px;
+                height: calc(100% - ${height}px);
             }
-
-            // Adjust the left flex block to be wider
-            const leftBlock = card.querySelector('.col-md-7');
-            if (leftBlock) {
-                leftBlock.style.setProperty('flex', '0 0 90%', 'important'); // Make the left block wider (70%)
-                leftBlock.style.setProperty('max-width', '90%', 'important');
-                leftBlock.style.setProperty('width', '90%', 'important'); // Expand the left block to 70% of the card width
-                leftBlock.style.setProperty('padding-right', '10px', 'important'); // Adjust padding to look good with the new layout
-            }
-
-            // Adjust the right block to align properly
-            const rightBlock = card.querySelector('.col-md-1');
-            if (rightBlock) {
-                rightBlock.style.setProperty('flex', '0 0 10%', 'important'); // Adjust the right block to take 30% of the space
-                rightBlock.style.setProperty('max-width', '10%', 'important');
-                rightBlock.style.setProperty('width', '10%', 'important');
-                rightBlock.style.setProperty('margin-left', 'auto', 'important'); // Align the right block to the right
-            }
-
-            // Find the element with the category name inside each card
-            const categoryElement = card.querySelector('.categoryname');
-
-            if (categoryElement) {
-                const categoryText = categoryElement.textContent.toLowerCase();
-
-                // Determine the border color based on the category name
-                let borderColor;
-                if (categoryText.includes('mathematics')) {
-                    borderColor = 'purple';
-                } else if (categoryText.includes('education')) {
-                    borderColor = 'orange';
-                } else if (categoryText.includes('computer')) {
-                    borderColor = 'lightblue';
-                } else {
-                    borderColor = 'red';
+            @media (min-width: 768px) { /* on phones the theme places these itself */
+                ${page} [data-region="right-hand-drawer"].drawer {
+                    top: ${height}px;
+                    height: calc(100% - ${height}px);
                 }
-
-                // Set the border color on the left side of the card
-                card.style.setProperty('border-left', `10px solid ${borderColor}`, 'important');
+                ${page} .drawer-toggles .drawer-toggler { top: calc(${height}px + 0.7rem); }
             }
-        });
+            @media (min-width: 992px) {
+                ${page} .drawer-left,
+                ${page} .drawer-right {
+                    top: ${height}px;
+                    height: calc(100vh - ${height}px);
+                }
+                ${page}.hasstickyfooter .drawer-left,
+                ${page}.hasstickyfooter .drawer-right {
+                    height: calc(100vh - ${height}px - max(80px, 2.8125rem));
+                }
+            }
+
+            /* Table headings that stick below the bar */
+            ${page}.path-mod-assign .gradingtable thead tr,
+            ${page}.path-grade-report-grader .gradeparent tr.heading { top: ${height}px; }
+        `;
     }
 
-    // Repeatedly apply modifications to ensure the changes persist
-    const interval = setInterval(() => {
-        modifyCourseCards();
-    }, 500); // Apply changes every 500 milliseconds
+    // ----------------------------------------------------- Compact dashboard
 
-    // Set a timeout to clear the interval after a reasonable time (e.g., 30 seconds)
-    setTimeout(() => {
-        clearInterval(interval);
-    }, 30000); // Stop after 30 seconds
-})();
+    // The dashboard only: /my/courses.php shares its body id but not this class.
+    const DASHBOARD = '.pagelayout-mydashboard';
+
+    /** Removes the title and the space around it, and turns "Customise this page" into a navbar icon. */
+    function compactDashboardFeature() {
+        // Moodle's spacing class on the header is !important, so this has to be too.
+        const style = cssFeature(`
+            ${DASHBOARD} #page-header { padding: 1rem 0 0 !important; }
+            ${DASHBOARD} #page-header .page-context-header { display: none !important; }
+            #mt-customise { background: none; border: 0; }
+
+            /* Phones have no room in the navbar, so there the original button stays. */
+            @media (max-width: 767.98px) {
+                #mt-customise { display: none !important; }
+            }
+            @media (min-width: 768px) {
+                ${DASHBOARD} #page-header [data-mt-in-navbar] { display: none; }
+            }
+        `);
+        let icon = null;
+        let enabled = false;
+
+        function addIcon() {
+            const userMenu = document.querySelector('#usernavigation .usermenu');
+            // While customising, a "Reset page" form also sends edit=1. Never use that one.
+            const input = document.querySelector(`${DASHBOARD}:not(.editing) #page-header `
+                + 'form:not(:has([name="reset"])) [name="edit"][value="1"]');
+            const original = input && input.form.querySelector('[type="submit"]');
+            if (!enabled || icon || !userMenu || !original) {
+                return;
+            }
+            icon = element('button', 'nav-link', element('i', 'icon fa fa-pencil fa-fw m-0'));
+            icon.id = 'mt-customise';
+            icon.type = 'button';
+            icon.title = original.textContent.trim();
+            icon.setAttribute('aria-label', icon.title);
+            icon.addEventListener('click', () => original.click());
+            userMenu.before(icon);
+            input.form.setAttribute('data-mt-in-navbar', '');
+        }
+
+        return {
+            enable() {
+                enabled = true;
+                style.enable();
+                whenDomReady(addIcon);
+            },
+            disable() {
+                enabled = false;
+                style.disable();
+                if (icon) {
+                    icon.remove();
+                    icon = null;
+                }
+            },
+        };
+    }
+
+    // ---------------------------------------------------------- Hidden alerts
+
+    // Site announcements only. Moodle's own messages ("Changes saved", errors) are
+    // in #user-notifications and stay visible, as do announcements on the login page.
+    const ALERTS_CSS = `
+        body:not(.pagelayout-login) .alerts { display: none; }
+    `;
+
+    // ----------------------------------------------------------- Course list
+
+    // The summary view also uses .course-listitem, so it is excluded by name.
+    // The card view does not use the class.
+    const LIST_ITEM = '.block_myoverview .course-listitem:not(.course-summaryitem)';
+
+    const COURSE_LIST_CSS = `
+        ${LIST_ITEM} .courseimage,
+        ${LIST_ITEM} .summary-icons { display: none; }
+        ${LIST_ITEM} > .row { flex-wrap: nowrap; }
+        ${LIST_ITEM} > .row > .col-md-7 { flex: 1 1 0; min-width: 0; max-width: none; }
+        ${LIST_ITEM} > .row > .course-action-menu {
+            flex: 0 0 auto;
+            width: auto;
+            max-width: none;
+        }
+    `;
+
+    // -------------------------------------------------------- Course colours
+
+    function courseColoursFeature() {
+        const { borderWidth, categories, otherCategories } = CONFIG.courseColours;
+        const normalise = (name) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+        const colours = new Map(
+            Object.entries(categories).map(([name, colour]) => [normalise(name), colour])
+        );
+        // Moodle's border-0 class is !important, so this has to be too.
+        const style = cssFeature(`
+            .block_myoverview .course-listitem[data-mt-coloured] {
+                border-left: ${borderWidth}px solid var(--mt-category-colour) !important;
+            }
+        `);
+
+        function colourCourses() {
+            for (const item of document.querySelectorAll('.block_myoverview .course-listitem')) {
+                const category = item.querySelector('.categoryname');
+                const colour = category
+                    && (colours.get(normalise(category.textContent)) || otherCategories);
+                if (colour) {
+                    item.style.setProperty('--mt-category-colour', colour);
+                    item.setAttribute('data-mt-coloured', '');
+                }
+            }
+        }
+
+        // Moodle rebuilds the list on paging, sorting, filtering and searching.
+        const observer = new MutationObserver(colourCourses);
+        let enabled = false;
+
+        return {
+            enable() {
+                enabled = true;
+                style.enable();
+                whenDomReady(() => {
+                    if (!enabled) {
+                        return;
+                    }
+                    colourCourses();
+                    for (const block of document.querySelectorAll('.block_myoverview')) {
+                        observer.observe(block, { childList: true, subtree: true });
+                    }
+                });
+            },
+            disable() {
+                enabled = false;
+                observer.disconnect();
+                style.disable();
+            },
+        };
+    }
+
+    // ------------------------------------------------------------ Keep-alive
+
+    // Error codes that mean this page's session is over, so retrying is pointless.
+    const SESSION_ENDED = ['servicerequireslogin', 'requireloginerror', 'invalidsesskey'];
+
+    /** Asks Moodle to extend the session. Resolves to 'ok', 'ended' or 'failed'. */
+    async function touchSession(cfg) {
+        const url = `${cfg.wwwroot}/lib/ajax/service.php`
+            + `?sesskey=${encodeURIComponent(cfg.sesskey)}&info=core_session_touch`;
+        try {
+            const response = await fetch(url, {
+                method: 'POST',
+                credentials: 'include',
+                redirect: 'error', // never follow a redirect away from Moodle
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify([{ index: 0, methodname: 'core_session_touch', args: {} }]),
+                signal: AbortSignal.timeout(MINUTE / 2),
+            });
+            const body = await response.json();
+            const result = Array.isArray(body) ? body[0] : body;
+            if (result.error) {
+                const code = result.exception ? result.exception.errorcode : result.errorcode;
+                return SESSION_ENDED.includes(code) ? 'ended' : 'failed';
+            }
+            return result.data === true ? 'ok' : 'failed';
+        } catch (error) {
+            return 'failed'; // offline, timed out or not JSON
+        }
+    }
+
+    function showNotice(message) {
+        const notice = document.createElement('div');
+        notice.id = 'mt-notice';
+        notice.setAttribute('role', 'alert');
+        notice.style.cssText = 'position:fixed;right:1rem;bottom:1rem;z-index:10000;max-width:22rem;'
+            + 'padding:1rem;background:#fff;color:#222;border:2px solid #b00020;border-radius:4px;'
+            + 'box-shadow:0 2px 12px rgba(0,0,0,.3)';
+        const text = document.createElement('p');
+        text.textContent = message;
+        const dismiss = document.createElement('button');
+        dismiss.type = 'button';
+        dismiss.textContent = 'Dismiss';
+        dismiss.addEventListener('click', () => notice.remove());
+        notice.append(text, dismiss);
+        document.body.append(notice);
+    }
+
+    function keepAliveFeature() {
+        let timer = null;
+        let enabled = false;
+        let ended = false; // stays true until the page is reloaded
+
+        function start() {
+            const cfg = moodleConfig();
+            if (!enabled || ended || !cfg || !cfg.sesskey || !(cfg.userId > 0)) {
+                return; // turned off, or not logged in
+            }
+            if (!cfg.wwwroot.startsWith(location.origin)) {
+                return;
+            }
+
+            const timeout = (Number(cfg.sessiontimeout) || 3600) * 1000;
+            const warning = (Number(cfg.sessiontimeoutwarning) || 0) * 1000;
+            // At most half the time before Moodle would show its own timeout warning.
+            const interval = Math.max(
+                MINUTE,
+                Math.min(CONFIG.keepAlive.intervalMinutes * MINUTE, (timeout - warning) / 2)
+            );
+            const retry = Math.min(CONFIG.keepAlive.retryMinutes * MINUTE, interval);
+            let lastSuccess = Date.now(); // loading the page extended the session
+
+            const schedule = (delay) => {
+                timer = setTimeout(tick, delay);
+            };
+
+            async function tick() {
+                const thisTimer = timer;
+                const result = await touchSession(cfg);
+                if (timer !== thisTimer) {
+                    return; // turned off (and perhaps on again) during the request
+                }
+                if (result === 'ok') {
+                    lastSuccess = Date.now();
+                    schedule(interval);
+                } else if (result === 'failed' && Date.now() - lastSuccess < timeout) {
+                    schedule(retry);
+                } else {
+                    // Ended, or unreachable for so long that it must have ended.
+                    ended = true;
+                    timer = null;
+                    console.warn(LOG_PREFIX, 'Session ended; keep-alive stopped.');
+                    showNotice('Your Moodle session has ended. Copy any unsaved work, '
+                        + 'then reload the page and log in again.');
+                }
+            }
+
+            schedule(interval);
+        }
+
+        return {
+            enable() {
+                enabled = true;
+                whenDomReady(() => {
+                    if (timer === null) {
+                        start();
+                    }
+                });
+            },
+            disable() {
+                enabled = false;
+                clearTimeout(timer);
+                timer = null;
+            },
+        };
+    }
+
+    // ----------------------------------------------------- Settings
+
+    const FEATURES = [
+        { key: 'compactNavbar', label: 'Compact navbar', ...cssFeature(navbarCss()) },
+        { key: 'compactDashboard', label: 'Compact dashboard', ...compactDashboardFeature() },
+        { key: 'hideAlerts', label: 'Hide site alerts', ...cssFeature(ALERTS_CSS) },
+        { key: 'cleanCourseList', label: 'Cleaner course list', ...cssFeature(COURSE_LIST_CSS) },
+        { key: 'courseColours', label: 'Colour-code courses', ...courseColoursFeature() },
+        { key: 'keepAlive', label: 'Keep session alive', ...keepAliveFeature() },
+    ];
+
+    const isOn = (feature) => GM_getValue(feature.key, CONFIG.defaults[feature.key]) === true;
+
+    function toggle(feature) {
+        GM_setValue(feature.key, !feature.active);
+        applySettings();
+    }
+
+    let menuIds = [];
+
+    function drawMenu() {
+        menuIds.forEach((id) => GM_unregisterMenuCommand(id));
+        menuIds = FEATURES.map((feature) => GM_registerMenuCommand(
+            `${feature.active ? '✅' : '⬜'} ${feature.label}`,
+            () => toggle(feature)
+        ));
+    }
+
+    /** Adds a "Tweaks Settings" card, styled by the theme, beside the dashboard's own. */
+    function addSettingsCard() {
+        const column = document.querySelector(`${DASHBOARD} #block-region-side-pre`);
+        // In edit mode Moodle makes the cards here draggable, and this one is not its own.
+        if (!column || document.body.classList.contains('editing')) {
+            return;
+        }
+        const title = element('h3', 'h5 card-title', 'Tweaks Settings');
+        title.id = 'mt-settings-title';
+
+        const rows = FEATURES.map((feature) => {
+            const input = element('input', 'custom-control-input');
+            input.type = 'checkbox';
+            input.id = `mt-switch-${feature.key}`;
+            input.checked = feature.active;
+            input.addEventListener('change', () => toggle(feature));
+            feature.input = input;
+            const label = element('label', 'custom-control-label', feature.label);
+            label.htmlFor = input.id;
+            return element('div', 'custom-control custom-switch mb-2', input, label);
+        });
+
+        const card = element('section', 'block card mb-3',
+            element('div', 'card-body p-3',
+                title,
+                element('div', 'card-text content mt-3', ...rows)));
+        card.id = 'mt-settings';
+        card.setAttribute('aria-labelledby', title.id);
+        if (CONFIG.settingsCard.position === 'bottom') {
+            column.append(card);
+        } else {
+            column.prepend(card);
+        }
+    }
+
+    /** Brings every feature, the menu and the card in line with the saved settings. */
+    function applySettings() {
+        for (const feature of FEATURES) {
+            const on = isOn(feature);
+            if (on !== Boolean(feature.active)) {
+                feature.active = on;
+                try {
+                    (on ? feature.enable : feature.disable)();
+                } catch (error) {
+                    // One broken feature must not take the others down with it.
+                    console.error(LOG_PREFIX, feature.label, error);
+                }
+            }
+            if (feature.input) {
+                feature.input.checked = on;
+            }
+        }
+        drawMenu();
+    }
+
+    applySettings();
+    whenDomReady(addSettingsCard);
+    // Follow changes made in another tab.
+    FEATURES.forEach((feature) => GM_addValueChangeListener(feature.key, (key, before, after, remote) => {
+        if (remote) {
+            applySettings();
+        }
+    }));
+}());

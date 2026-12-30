@@ -16,6 +16,8 @@ Each one can be switched on or off by itself. All are on at first.
 | **Colour-code courses** | Adds a coloured edge to each course, based on its category, in the list and summary views. Timeline entries, recently accessed items and the "My courses" menu get the same colours. You can [choose the colours](#category-colours). |
 | **Tidy course pages** | Replaces the collapsing sections on a course page with a [list of sections](#course-pages) that stays put, and shows subsections such as lectures side by side. |
 | **Open files in a pop-up** | Shows PowerPoint, Word, PDF, image, video, sound and text files [on top of the page](#file-pop-up) instead of downloading them, with a list of the other files to flick through. |
+| **Tidy grades** | Makes a course's grades table compact and hides columns with nothing in them. |
+| **Exam calculator** | Adds a [calculator](#exam-calculator) under a course's grades that shows what you need in the exam to pass. |
 | **Keep session alive** | Asks Moodle to extend your session every 10 minutes while a Moodle page is open. If the session ends anyway, it tells you once and stops. |
 
 > [!WARNING]
@@ -62,9 +64,21 @@ Click a file or folder on a Moodle page to open it. The list on the left has eve
 
 PowerPoint and Word files are redrawn by the script, so fonts and layout can differ a little from the original, and animations do not play. Old `.ppt` and `.doc` files, spreadsheets and other types have no preview, only a download button.
 
+### Exam calculator
+
+Open a course and choose the **Grades** tab. The calculator is under the table.
+
+1. Enter how much of the module is continuous assessment (**CA**) or **Exam**, from the module outline. The other one fills itself in.
+2. Check what each item is **Worth**, as a percentage of the whole module. Until you type your own number, CA is split between the items using Moodle's weights, or their maximum marks while some are still unmarked. Enter 0 for work that does not count.
+3. For work with no mark yet, enter the mark you expect. Without one it counts as 0.
+
+For example, with 25.8% earned from 30% CA, you need (40 − 25.8) ÷ 70 = 20.3% in the exam to pass at 40%.
+
+You can change the pass mark, set a minimum exam mark if the module has one, and add work that is not on Moodle. The numbers are remembered for each course.
+
 ### Advanced
 
-Sizes and timings are in the `CONFIG` block at the top of the script. An update replaces your edits to `CONFIG`, but not your switches, colours, course names or chosen sections.
+Sizes and timings are in the `CONFIG` block at the top of the script. An update replaces your edits to `CONFIG`, but not your switches, colours, course names, chosen sections or calculator numbers.
 
 ## Limitations
 
@@ -75,6 +89,7 @@ Sizes and timings are in the `CONFIG` block at the top of the script. An update 
 - Courses in the card view are not coloured, because Moodle does not show their category there.
 - Course pages are only tidied if the course uses the "Collapsed Topics" layout, with headings that open and close. They are left alone while editing is on.
 - The file pop-up is off while editing is on. On narrow screens it has no file list, only the previous and next buttons.
+- The exam calculator only knows the numbers you give it. It does not know other rules, such as compensation, or parts you must pass separately, so check the module outline. Moodle's own total can change until all marks are final.
 - The settings card is hidden while you are customising the dashboard.
 - The keep-alive cannot run while the computer is asleep.
 
@@ -84,7 +99,7 @@ The script contacts your Moodle site for the keep-alive and for files you open. 
 
 The first time you open a PowerPoint or Word file, it also downloads a viewer from the public library host [jsDelivr](https://www.jsdelivr.com/), which therefore sees your IP address and that the request came from MU Moodle, but not the file or which page you are on. Your browser keeps the viewer, so this happens again only after an update or if you clear Moodle's site data. Your files are never uploaded. The viewers are fixed versions, checked against a hash every time before they run, and they run in a sandbox that cannot reach Moodle, your session or any other site. They are [docx-preview](https://github.com/VolodymyrBaydalka/docxjs), [pptx-renderer](https://github.com/aiden0z/pptx-renderer) and [JSZip](https://github.com/Stuk/jszip). To avoid this, turn off "Open files in a pop-up".
 
-Tampermonkey stores your settings in your browser, along with the titles and categories of the courses you have seen in your course list, and the section you last chose in each course.
+Tampermonkey stores your settings in your browser, along with the titles and categories of the courses you have seen in your course list, the section you last chose in each course, and the numbers you type into the exam calculator. It does not store marks read from Moodle.
 
 ## Licence
 

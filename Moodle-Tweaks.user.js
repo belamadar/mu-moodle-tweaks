@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Moodle Tweaks
 // @namespace    https://github.com/belamadar/mu-moodle-tweaks
-// @version      3.5.1
-// @description  Compact navbar, hidden alerts, a cleaner colour-coded course list, tidier course pages, a file viewer and session keep-alive for Maynooth University Moodle
+// @version      3.6.0
+// @description  Compact navbar, hidden alerts, a cleaner colour-coded course list, tidier course pages, a file viewer, an exam calculator and session keep-alive for Maynooth University Moodle
 // @author       belamadar
 // @license      GPL-3.0
 // @match        https://moodle.maynoothuniversity.ie/*
@@ -37,6 +37,8 @@
             courseColours: true,
             coursePages: true,
             filePopup: true,
+            gradesPage: true,
+            gradeCalculator: true,
             keepAlive: true,
         },
 
@@ -1766,6 +1768,411 @@
         };
     }
 
+    // -------------------------------------------------------------- Grades
+
+    const GRADES = '#page-grade-report-user-index';
+
+    /** A course's grades, one compact line per item, without the columns that say nothing. */
+    function gradesPageFeature() {
+        const style = cssFeature(`
+            ${GRADES} #page-header { padding-top: 1rem !important; padding-bottom: 0.5rem !important; }
+            ${GRADES} #page #page-header h1 { font-size: 1.5rem !important; }
+            ${GRADES} .user-heading { display: none !important; }
+            ${GRADES} .user-grade { width: 100%; font-size: 0.9375rem; }
+            ${GRADES} .user-grade :is(th, td).cell { padding: 0.375rem 0.75rem !important; vertical-align: middle; }
+            ${GRADES} .user-grade .spacer td { padding: 0 !important; }
+            ${GRADES} .user-grade .column-itemname .text-uppercase { display: none !important; }
+            ${GRADES} .user-grade :is(.column-grade, .column-percentage).cell { font-weight: 600; }
+            ${GRADES} .user-grade [data-mt-empty] { display: none; }
+        `);
+        let enabled = false;
+
+        const isBlank = (cell) => ['', '-'].includes(cell.textContent.trim());
+
+        function markEmptyColumns() {
+            const cells = [...document.querySelectorAll(`${GRADES} .user-grade tbody [headers]`)];
+            const nameOf = (cell) => [...cell.classList].find((name) => name.startsWith('column-'));
+            new Set(cells.map(nameOf)).forEach((name) => {
+                if (name && cells.filter((cell) => cell.matches(`.${name}`)).every(isBlank)) {
+                    document.querySelectorAll(`${GRADES} .user-grade .${name}`).forEach((cell) => {
+                        cell.dataset.mtEmpty = '';
+                    });
+                }
+            });
+        }
+
+        return {
+            enable() {
+                enabled = true;
+                style.enable();
+                whenDomReady(() => {
+                    if (enabled) {
+                        markEmptyColumns();
+                    }
+                });
+            },
+            disable() {
+                enabled = false;
+                style.disable();
+            },
+        };
+    }
+
+    // ---------------------------------------------------- Exam calculator
+
+    /**
+     * Works out the exam mark needed for each target. All numbers are percentages:
+     * "ca" is how much of the module is continuous assessment, and the rest is the exam;
+     * each item is worth that much of the module; a mark of null means not marked yet.
+     */
+    function examNeeded({ ca, minimum, items, targets }) {
+        const exam = 100 - ca;
+        const earned = items.reduce((sum, { worth, mark }) => sum + (worth * (mark === null ? 0 : mark)) / 100, 0);
+        return {
+            exam,
+            earned,
+            needs: targets.map((target) => {
+                const missing = target - earned;
+                if (exam === 0) {
+                    return { target, mark: missing > 1e-9 ? Infinity : 0 };
+                }
+                // Rounded up, so that the mark shown is always enough.
+                const mark = Math.ceil((missing / exam) * 1000 - 1e-9) / 10;
+                return { target, mark: Math.max(mark, minimum, 0) };
+            }),
+        };
+    }
+
+    /**
+     * Splits the continuous assessment between items by their share. An item with its own
+     * "fixed" worth keeps it, and the others divide what is left.
+     */
+    function splitWorth(ca, items) {
+        const free = items.filter(({ fixed }) => fixed === null);
+        const left = Math.max(0, ca - items.reduce((sum, { fixed }) => sum + (fixed || 0), 0));
+        const shares = free.reduce((sum, { share }) => sum + share, 0);
+        return items.map(({ fixed, share }) => {
+            if (fixed !== null) {
+                return fixed;
+            }
+            return shares ? (left * share) / shares : 0;
+        });
+    }
+
+    /** A calculator under a course's grades: what you need in the exam, given your marks so far. */
+    function gradeCalculatorFeature() {
+        const SAVED_KEY = 'moduleMarks'; // saved as { courseId: see blank() }
+        const TARGETS = [50, 60, 70]; // shown below the pass mark
+        const style = cssFeature(`
+            #mt-calculator { margin-top: 1.5rem; padding: 1rem; border: 1px solid #dee2e6; border-radius: 6px; }
+            #mt-calculator h3 { margin: 0 0 0.75rem; font-size: 1.125rem; font-weight: 600; }
+            #mt-calculator .mt-fields { display: flex; flex-wrap: wrap; gap: 0.75rem 1.5rem; margin-bottom: 1rem; }
+            #mt-calculator .mt-fields label { margin: 0; font-size: 0.875rem; }
+            #mt-calculator .mt-number { display: flex; align-items: center; gap: 0.25rem; }
+            #mt-calculator .mt-number input { width: 5.5rem; }
+            #mt-calculator .mt-answer { padding: 0.75rem 1rem; border-radius: 4px; background: #eef3f4; }
+            #mt-calculator .mt-answer p { margin: 0; }
+            #mt-calculator .mt-answer .mt-main { font-size: 1.25rem; font-weight: 600; }
+            #mt-calculator .mt-answer .mt-warning { color: #8a3b00; }
+            #mt-calculator table { width: 100%; max-width: 44rem; margin: 1rem 0 0.5rem; }
+            #mt-calculator :is(th, td) { padding: 0.25rem 0.75rem 0.25rem 0; }
+            #mt-calculator small { color: #5a6570; }
+            @media (max-width: 575.98px) {
+                #mt-calculator { padding: 0.75rem; font-size: 0.875rem; }
+                #mt-calculator .mt-number input { width: 4.25rem; }
+                #mt-calculator :is(th, td) { padding-right: 0.375rem; }
+            }
+        `);
+        let enabled = false;
+        let panel = null;
+        let state = null;
+        let graded = []; // the items in Moodle's table, as { id, name, share, mark }
+        let shareNote = '';
+        let rows = []; // { item, worth, mark } with the two inputs of each line
+        let answer = null;
+
+        const blank = () => ({
+            ca: null, // % of the module
+            pass: 40,
+            minimum: null, // lowest exam mark allowed, if the module has one
+            worth: {}, // { item ID: % of the module }, where changed by hand
+            expected: {}, // { item ID: mark }, for items not marked yet
+            extra: [], // items that are not on Moodle: { id, name, mark }
+        });
+
+        const course = () => String(moodleConfig().courseId);
+        const load = () => ({ ...blank(), ...GM_getValue(SAVED_KEY, {})[course()] });
+        const save = () => GM_setValue(SAVED_KEY, { ...GM_getValue(SAVED_KEY, {}), [course()]: state });
+
+        const tidy = (number) => String(Math.round(number * 100) / 100);
+
+        /** The number in some text, or null. */
+        function parse(text) {
+            const found = /-?\d+(?:[.,]\d+)?/.exec(text);
+            return found ? Number(found[0].replace(',', '.')) : null;
+        }
+
+        // ---- Reading Moodle's table
+
+        function readItems(table) {
+            const items = [...table.querySelectorAll('tbody th.item.column-itemname')].map((heading) => {
+                const row = heading.closest('tr');
+                const text = (name) => {
+                    const cell = row.querySelector(`.column-${name}`);
+                    return cell ? cell.textContent.trim() : '';
+                };
+                const [low, high] = text('range').split('–').map(parse);
+                const grade = parse(text('grade'));
+                const hasRange = low !== null && high > low;
+                let mark = parse(text('percentage'));
+                if (mark === null && grade !== null && hasRange) {
+                    mark = ((grade - low) / (high - low)) * 100;
+                }
+                return {
+                    id: heading.id.replace(/_\d+$/, ''), // without the user ID
+                    name: heading.querySelector('.gradeitemheader').textContent.trim(),
+                    weight: parse(text('weight')),
+                    maximum: hasRange ? high : null,
+                    mark,
+                };
+            });
+            // Moodle's weights only describe the whole course once everything is marked,
+            // and inside a category they are shares of that category.
+            const simple = table.querySelectorAll('tbody .category').length <= 1;
+            let share = () => 1;
+            shareNote = 'equally';
+            if (simple && items.every(({ mark, weight }) => mark !== null && weight !== null)) {
+                share = ({ weight }) => weight;
+                shareNote = 'by Moodle\'s weights';
+            } else if (items.every(({ maximum }) => maximum !== null)) {
+                share = ({ maximum }) => maximum;
+                shareNote = 'by maximum marks';
+            }
+            return items.map((item) => ({ id: item.id, name: item.name, mark: item.mark, share: share(item) }));
+        }
+
+        // ---- The answer
+
+        function currentItems() {
+            const items = [
+                ...graded.map((item) => ({
+                    ...item,
+                    mark: item.mark === null ? state.expected[item.id] ?? null : item.mark,
+                })),
+                ...state.extra.map((item) => ({ ...item, share: 0 })),
+            ].map((item) => ({ ...item, fixed: state.worth[item.id] ?? null }));
+            const worths = splitWorth(state.ca || 0, items);
+            return items.map((item, index) => ({ ...item, worth: worths[index] }));
+        }
+
+        function line(text, className = '') {
+            return element('p', className, text);
+        }
+
+        function update() {
+            const items = currentItems();
+            rows.forEach(({ id, worth }) => {
+                worth.placeholder = state.ca === null ? '' : tidy(items.find((item) => item.id === id).worth);
+            });
+            if (state.ca === null) {
+                answer.replaceChildren(line('Enter how much of the module is continuous assessment (CA), '
+                    + 'or how much is the exam. The module outline should say.'));
+                return;
+            }
+            const { exam, earned, needs } = examNeeded({
+                ca: state.ca,
+                minimum: state.minimum || 0,
+                items,
+                targets: [state.pass, ...TARGETS.filter((target) => target > state.pass)],
+            });
+            const [{ mark: needed }, ...others] = needs;
+            const lines = [];
+            const soFar = `You have ${tidy(earned)}% of the module so far, out of ${tidy(state.ca)}% for CA.`;
+            if (exam === 0) {
+                lines.push(line(needed ? `Not at ${tidy(state.pass)}% yet` : 'Passed on CA alone', 'mt-main'));
+            } else if (needed > 100) {
+                lines.push(line(`${tidy(state.pass)}% is out of reach, even with 100% in the exam`, 'mt-main'));
+            } else if (needed === 0) {
+                lines.push(line(`You already have the ${tidy(state.pass)}% to pass`, 'mt-main'));
+            } else {
+                lines.push(line(`You need ${tidy(needed)}% in the exam to pass`, 'mt-main'));
+            }
+            lines.push(line(soFar));
+            if (exam > 0 && others.length) {
+                const examMark = (mark) => {
+                    if (mark > 100) {
+                        return 'out of reach';
+                    }
+                    return mark === 0 ? 'any exam mark' : `${tidy(mark)}%`;
+                };
+                lines.push(line(`Exam mark for a higher module mark: ${others.map(({ target, mark }) => (
+                    `${target}% → ${examMark(mark)}`)).join(' · ')}`));
+            }
+            const unmarked = items.filter(({ mark, worth }) => mark === null && worth > 0);
+            if (unmarked.length) {
+                const names = unmarked.map(({ name }) => name).join(', ');
+                lines.push(line(`Counted as 0 because there is no mark yet: ${names}.`
+                    + ' Enter the mark you expect to see the difference.', 'mt-warning'));
+            }
+            const total = items.reduce((sum, { worth }) => sum + worth, 0);
+            if (Math.abs(total - state.ca) > 0.05) {
+                lines.push(line(`The items add up to ${tidy(total)}% of the module, but CA is ${tidy(state.ca)}%.`,
+                    'mt-warning'));
+            }
+            answer.replaceChildren(...lines);
+        }
+
+        // ---- The form
+
+        /** A box for a percentage. Calls back with the number, or null when empty or not from 0 to 100. */
+        function numberInput(label, value, onChange) {
+            const input = element('input', 'form-control form-control-sm');
+            Object.assign(input, { type: 'number', min: 0, max: 100, step: 'any', value: value ?? '' });
+            input.setAttribute('aria-label', label);
+            input.addEventListener('input', () => {
+                const number = input.value === '' ? null : Number(input.value);
+                const valid = input.validity.valid && (number === null || (number >= 0 && number <= 100));
+                input.classList.toggle('is-invalid', !valid);
+                onChange(valid ? number : null);
+                save();
+                update();
+            });
+            return input;
+        }
+
+        const withPercent = (...inputs) => element('span', 'mt-number', ...inputs, '%');
+
+        function setOrDelete(object, id, value) {
+            if (value === null) {
+                delete object[id];
+            } else {
+                object[id] = value;
+            }
+        }
+
+        function itemRow(item) {
+            const own = state.extra.find(({ id }) => id === item.id);
+            const worth = numberInput(`${item.name}: % of the module`, state.worth[item.id], (value) => {
+                setOrDelete(state.worth, item.id, value);
+            });
+            rows.push({ id: item.id, worth });
+            let name = item.name;
+            let mark = item.mark === null ? '' : `${tidy(item.mark)}%`;
+            const last = element('td', '');
+            if (own) {
+                name = element('input', 'form-control form-control-sm');
+                name.value = own.name;
+                name.setAttribute('aria-label', 'Name');
+                name.addEventListener('input', () => {
+                    own.name = name.value;
+                    save();
+                    update();
+                });
+                mark = withPercent(numberInput('Your mark', own.mark, (value) => {
+                    own.mark = value;
+                }));
+                const remove = element('button', 'btn btn-sm btn-link', 'Remove');
+                remove.type = 'button';
+                remove.addEventListener('click', () => {
+                    state.extra = state.extra.filter((other) => other !== own);
+                    delete state.worth[own.id];
+                    save();
+                    draw();
+                });
+                last.append(remove);
+            } else if (item.mark === null) {
+                mark = withPercent(numberInput(`${item.name}: mark you expect`, state.expected[item.id], (value) => {
+                    setOrDelete(state.expected, item.id, value);
+                }));
+                last.append(element('small', '', 'expected'));
+            }
+            return element('tr', '', element('td', '', name), element('td', '', withPercent(worth)),
+                element('td', '', mark), last);
+        }
+
+        function draw() {
+            rows = [];
+            const field = (label, input) => element('label', '', label, withPercent(input));
+            const ca = numberInput('CA', state.ca, (value) => {
+                state.ca = value;
+                exam.value = value === null ? '' : tidy(100 - value);
+                exam.classList.remove('is-invalid');
+            });
+            const exam = numberInput('Exam', state.ca === null ? null : 100 - state.ca, (value) => {
+                state.ca = value === null ? null : 100 - value;
+                ca.value = value === null ? '' : tidy(100 - value);
+                ca.classList.remove('is-invalid');
+            });
+            const pass = numberInput('Pass mark', state.pass, (value) => {
+                state.pass = value ?? blank().pass;
+            });
+            const minimum = numberInput('Minimum exam mark, if there is one', state.minimum, (value) => {
+                state.minimum = value;
+            });
+            minimum.placeholder = 'none';
+            pass.placeholder = String(blank().pass);
+
+            const add = element('button', 'btn btn-sm btn-secondary', 'Add work that is not on Moodle');
+            add.type = 'button';
+            add.addEventListener('click', () => {
+                const id = `extra${Date.now()}`;
+                state.extra.push({ id, name: 'Other work', mark: null });
+                save();
+                draw();
+                panel.querySelector('tbody tr:last-child input').select();
+            });
+
+            const headings = ['Continuous assessment', 'Worth', 'Your mark', ''];
+            answer = element('div', 'mt-answer');
+            answer.setAttribute('role', 'status');
+            panel.replaceChildren(
+                element('h3', '', 'Exam calculator'),
+                element('div', 'mt-fields', field('CA', ca), field('Exam', exam), field('Pass mark', pass),
+                    field('Minimum exam mark', minimum)),
+                answer,
+                element('table', '',
+                    element('thead', '', element('tr', '', ...headings.map((text) => element('th', '', text)))),
+                    element('tbody', '', ...graded.map(itemRow),
+                        ...state.extra.map(itemRow))),
+                add,
+                element('p', 'mt-2 mb-0', element('small', '',
+                    `CA is split between the items ${shareNote} until you type `
+                    + 'your own numbers. Use 0 for work that does not count, such as a dropped lowest mark. '
+                    + 'Check the module outline for the real percentages and rules.')),
+            );
+            update();
+        }
+
+        return {
+            enable() {
+                enabled = true;
+                style.enable();
+                whenDomReady(() => {
+                    // Lecturers can list several people here, and then there is no "you".
+                    const reports = document.querySelectorAll(`${GRADES} .user-report-container`);
+                    if (!enabled || panel || reports.length !== 1 || !moodleConfig()) {
+                        return;
+                    }
+                    const table = reports[0].querySelector('.user-grade');
+                    graded = table ? readItems(table) : [];
+                    state = load();
+                    panel = element('section', '');
+                    panel.id = 'mt-calculator';
+                    draw();
+                    reports[0].after(panel);
+                });
+            },
+            disable() {
+                enabled = false;
+                style.disable();
+                if (panel) {
+                    panel.remove();
+                    panel = null;
+                }
+            },
+        };
+    }
+
     // ------------------------------------------------------------ Keep-alive
 
     // Error codes that mean this page's session is over, so retrying is pointless.
@@ -1893,6 +2300,8 @@
         { key: 'courseColours', label: 'Colour-code courses', ...courseColoursFeature() },
         { key: 'coursePages', label: 'Tidy course pages', ...coursePagesFeature() },
         { key: 'filePopup', label: 'Open files in a pop-up', ...filePopupFeature() },
+        { key: 'gradesPage', label: 'Tidy grades', ...gradesPageFeature() },
+        { key: 'gradeCalculator', label: 'Exam calculator', ...gradeCalculatorFeature() },
         { key: 'keepAlive', label: 'Keep session alive', ...keepAliveFeature() },
     ];
 

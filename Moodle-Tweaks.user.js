@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Moodle Tweaks
 // @namespace    https://github.com/belamadar/mu-moodle-tweaks
-// @version      3.4.0
-// @description  Compact navbar, hidden alerts, a cleaner colour-coded course list, tidier course pages and session keep-alive for Maynooth University Moodle
+// @version      3.5.0
+// @description  Compact navbar, hidden alerts, a cleaner colour-coded course list, tidier course pages, a file viewer and session keep-alive for Maynooth University Moodle
 // @author       belamadar
 // @license      GPL-3.0
 // @match        https://moodle.maynoothuniversity.ie/*
@@ -36,6 +36,7 @@
             tidyTitles: true,
             courseColours: true,
             coursePages: true,
+            filePopup: true,
             keepAlive: true,
         },
 
@@ -1050,6 +1051,635 @@
         };
     }
 
+    // --------------------------------------------------------- File pop-up
+
+    // Fetched the first time a Word or PowerPoint file is opened, never before.
+    // To update one, change its version and its hash together:
+    //   curl -s <url> | openssl dgst -sha256 -binary | base64
+    const CDN = 'https://cdn.jsdelivr.net';
+    const VIEWER_LIBRARIES = {
+        zip: { // JSZip, MIT or GPL-3.0
+            url: `${CDN}/npm/jszip@3.10.2/dist/jszip.min.js`,
+            integrity: 'sha256-f4ObLUaIuEXBBev10vmAMHX5HqD+cr2qwXbDoE3T0sE=',
+        },
+        docx: { // docx-preview, Apache-2.0
+            url: `${CDN}/npm/docx-preview@0.4.1/dist/docx-preview.min.js`,
+            integrity: 'sha256-xKEzxloRJ5njWxQ8Vy3/+ekjo785tf07B6BqoPj1MMI=',
+        },
+        pptx: { // pptx-renderer, Apache-2.0
+            url: `${CDN}/npm/@aiden0z/pptx-renderer@1.4.0/dist/aiden0z-pptx-renderer.browser.es.js`,
+            integrity: 'sha256-7tltt5qDAO9mpX6KX08sBqXLeKwwt+7NXfkhwFrFBps=',
+        },
+    };
+
+    const FILE_KINDS = {
+        docx: ['docx'],
+        pptx: ['pptx'],
+        pdf: ['pdf'],
+        image: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'],
+        media: ['mp4', 'webm', 'm4v', 'mp3', 'm4a', 'ogg', 'wav'],
+        text: ['txt', 'md', 'csv', 'tsv', 'log', 'json', 'xml', 'yml', 'yaml', 'tex', 'bib', 'sql', 'sh', 'r', 'm',
+            'py', 'ipynb', 'java', 'c', 'h', 'cpp', 'hpp', 'cs', 'js', 'ts', 'css', 'asm', 's', 'hs', 'pl'],
+    };
+    const extensionOf = (name) => (/\.(\w+)$/.exec(name) || ['', ''])[1].toLowerCase();
+    const kindOf = (name) => Object.keys(FILE_KINDS).find((kind) => FILE_KINDS[kind].includes(extensionOf(name)));
+
+    /**
+     * Runs inside the frame that draws Word and PowerPoint files, not in this script:
+     * it is passed there as text, so it can use nothing from outside itself.
+     */
+    function officeFrame(libraries) {
+        const loading = {};
+        let current = 0;
+        let viewer = null;
+
+        const reply = (message) => parent.postMessage(message, '*');
+
+        function script({ url, integrity }) {
+            loading[url] = loading[url] || new Promise((resolve, reject) => {
+                const node = document.createElement('script');
+                Object.assign(node, { src: url, integrity, crossOrigin: 'anonymous', onload: resolve });
+                node.onerror = () => {
+                    delete loading[url]; // so that the next file tries again
+                    reject(Object.assign(new Error(`${url} did not load`), { offline: true }));
+                };
+                document.head.append(node);
+            });
+            return loading[url];
+        }
+
+        function pptxModule() {
+            const { url, integrity } = libraries.pptx;
+            loading.pptx = loading.pptx || fetch(url, { integrity, credentials: 'omit' })
+                .then((response) => response.blob())
+                .then((code) => import(URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))))
+                .catch((error) => {
+                    delete loading.pptx;
+                    throw Object.assign(error, { offline: true });
+                });
+            return loading.pptx;
+        }
+
+        async function drawWord(file, root) {
+            await script(libraries.zip);
+            await script(libraries.docx);
+            await window.docx.renderAsync(file, root, null, { useBase64URL: true });
+            // Word writes bullets as codes for its Symbol and Wingdings fonts, which show as
+            // nothing, or as boxes, on computers without them.
+            const bullets = { '\uf0a7': '▪', '\uf0d8': '➢', '\uf0fc': '✓', '\uf0a8': '◻', '\uf02d': '–' };
+            root.querySelectorAll('style').forEach((sheet) => {
+                sheet.textContent = sheet.textContent.replace(/[\uf000-\uf0ff]/g, (code) => bullets[code] || '•');
+            });
+            // Shrink pages that are wider than the pop-up.
+            const page = root.querySelector('section.docx');
+            const fit = () => {
+                root.style.zoom = page ? Math.min(1, innerWidth / (page.offsetWidth + 40)) : 1;
+            };
+            fit();
+            window.onresize = fit;
+        }
+
+        /** Speaker notes as { slide number: text }, which the slide library leaves out. */
+        async function speakerNotes(file) {
+            await script(libraries.zip);
+            const zip = await window.JSZip.loadAsync(file);
+            const xml = async (path) => new DOMParser()
+                .parseFromString(await zip.file(path).async('string'), 'application/xml');
+            const all = (node, name) => [...node.getElementsByTagNameNS('*', name)];
+            const targets = new Map(all(await xml('ppt/_rels/presentation.xml.rels'), 'Relationship')
+                .map((link) => [link.getAttribute('Id'), link.getAttribute('Target').split('/').pop()]));
+            const notes = {};
+            const slides = all(await xml('ppt/presentation.xml'), 'sldId');
+            for (const [index, slide] of slides.entries()) {
+                const rels = `ppt/slides/_rels/${targets.get(slide.getAttribute('r:id'))}.rels`;
+                const link = zip.file(rels) && all(await xml(rels), 'Relationship')
+                    .find((other) => other.getAttribute('Type').endsWith('/notesSlide'));
+                if (link) {
+                    const page = await xml(`ppt/notesSlides/${link.getAttribute('Target').split('/').pop()}`);
+                    const body = all(page, 'sp')
+                        .find((shape) => all(shape, 'ph').some((ph) => ph.getAttribute('type') === 'body'));
+                    notes[index] = body ? all(body, 'p')
+                        .map((line) => all(line, 't').map((run) => run.textContent).join(''))
+                        .join('\n').trim() : '';
+                }
+            }
+            return notes;
+        }
+
+        async function drawSlides(file, root, id) {
+            const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await pptxModule();
+            if (id !== current) {
+                return;
+            }
+            root.className = 'slides'; // sets the width, which the library measures
+            const drawn = await PptxViewer.open(file, root, {
+                externalMedia: 'block',
+                pdfjs: false,
+                zipLimits: RECOMMENDED_ZIP_LIMITS,
+                lazySlides: true,
+                lazyMedia: true,
+                listOptions: { windowed: true },
+            });
+            if (id !== current) {
+                drawn.destroy();
+                return;
+            }
+            viewer = drawn;
+            const slides = [...root.querySelectorAll('[data-slide-index]')];
+            const notes = await speakerNotes(file).catch(() => ({}));
+            slides.forEach((slide, index) => {
+                if (notes[index] && id === current) {
+                    const box = document.createElement('div');
+                    box.className = 'notes';
+                    box.textContent = notes[index];
+                    slide.after(box);
+                }
+            });
+        }
+
+        window.addEventListener('message', async ({ source, data }) => {
+            if (source !== parent) {
+                return;
+            }
+            const { id, kind, file } = data;
+            current = id;
+            window.onresize = null;
+            if (viewer) {
+                viewer.destroy();
+                viewer = null;
+            }
+            // A new element each time: an earlier file may still be drawing into the old one.
+            const root = document.createElement('main');
+            document.body.replaceChildren(root);
+            scrollTo(0, 0);
+            if (!kind) {
+                return; // only clearing up
+            }
+            try {
+                await (kind === 'docx' ? drawWord : drawSlides)(file, root, id);
+                reply({ id, done: true });
+            } catch (error) {
+                console.warn('[Moodle Tweaks]', error);
+                reply({ id, offline: Boolean(error && error.offline) });
+            }
+        });
+        window.addEventListener('keydown', ({ key }) => {
+            if (['Escape', 'ArrowLeft', 'ArrowRight'].includes(key)) {
+                reply({ key });
+            }
+        });
+        document.addEventListener('click', (event) => {
+            const link = event.target.closest('a[href^="#"]');
+            if (link) { // a table of contents, for example
+                event.preventDefault();
+                const target = document.getElementById(decodeURIComponent(link.getAttribute('href').slice(1)));
+                if (target) {
+                    target.scrollIntoView();
+                }
+            }
+        });
+        reply({ ready: true });
+    }
+
+    // The frame is sandboxed with no access to Moodle, and this policy lets it contact
+    // only the library host, so nothing inside a file can use or send your data.
+    function officeFrameHtml() {
+        return `<!DOCTYPE html><html><head><meta charset="utf-8"><base target="_blank">
+            <meta name="referrer" content="no-referrer">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none';
+                script-src 'unsafe-inline' blob: ${CDN}; connect-src ${CDN}; style-src 'unsafe-inline';
+                img-src blob: data:; media-src blob: data:; font-src blob: data:">
+            <style>
+                body { margin: 0; background: #e4e7e9; }
+                main { min-height: 100vh; }
+                html { overflow-y: scroll; }
+                .slides { width: min(72rem, 100% - 2rem); margin: 1rem auto; }
+                .docx-wrapper { background: none !important; padding: 1rem !important; }
+                .notes { margin: 0 0 1.5rem; padding: 0.5rem 0.75rem; background: #fff8dc;
+                    border-left: 3px solid #c9b458; font: 0.875rem/1.5 system-ui, sans-serif; white-space: pre-wrap; }
+                .notes::before { content: "Speaker notes"; display: block; font-weight: 600; }
+            </style></head><body><script>(${officeFrame})(${JSON.stringify(VIEWER_LIBRARIES)})</script></body></html>`;
+    }
+
+    /** Opens files in a pop-up, beside a list of the other files on the page. */
+    function filePopupFeature() {
+        const RESOURCE = '/mod/resource/view.php';
+        const FOLDER = '/mod/folder/view.php';
+        const style = cssFeature(`
+            #mt-viewer {
+                width: min(96vw, 100rem); max-width: none; height: 94vh; max-height: none; padding: 0;
+                border: 0; border-radius: 8px; overflow: hidden; color: #1d2125; background: #fff;
+            }
+            #mt-viewer::backdrop { background: rgb(0 0 0 / 0.6); }
+            #mt-viewer > div {
+                display: grid; grid-template: auto minmax(0, 1fr) / 17rem minmax(0, 1fr); height: 100%;
+            }
+            #mt-viewer header {
+                grid-column: 1 / -1; display: flex; align-items: center; gap: 0.5rem;
+                padding: 0.5rem 0.75rem; border-bottom: 1px solid #dee2e6;
+            }
+            #mt-viewer h2 {
+                flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                font-size: 1rem; font-weight: 600;
+            }
+            #mt-viewer header small { white-space: nowrap; }
+            #mt-viewer nav { overflow-y: auto; padding: 0.5rem; border-right: 1px solid #dee2e6; }
+            #mt-viewer nav h3 {
+                margin: 0.75rem 0.5rem 0.25rem; font-size: 0.8125rem; font-weight: 600; color: #5a6570;
+            }
+            #mt-viewer nav button {
+                display: flex; align-items: center; gap: 0.5rem; width: 100%; padding: 0.3125rem 0.5rem;
+                border: 0; border-radius: 4px; background: none; color: inherit;
+                font-size: 0.875rem; text-align: left; overflow-wrap: anywhere;
+            }
+            #mt-viewer nav button:not([aria-current="true"]):hover { background-color: #eef3f4; }
+            #mt-viewer nav button[aria-current="true"] { background-color: #006778; color: #fff; }
+            #mt-viewer nav img { flex: none; width: 18px; height: 18px; }
+            .mt-stage { position: relative; min-width: 0; background: #e4e7e9; }
+            .mt-stage > * {
+                box-sizing: border-box; position: absolute; inset: 0; width: 100%; height: 100%; border: 0;
+                background: #e4e7e9;
+            }
+            .mt-stage > :is(img, video) { object-fit: contain; }
+            .mt-stage > audio { padding: 1.5rem; }
+            .mt-stage > pre { margin: 0; padding: 1rem 1.5rem; overflow: auto; background: #fff;
+            white-space: pre-wrap; }
+            .mt-stage > p { display: grid; place-content: center; margin: 0; padding: 1rem; text-align: center; }
+            @media (max-width: 767.98px) {
+                #mt-viewer { width: 100vw; height: 100dvh; margin: 0; border-radius: 0; }
+                #mt-viewer > div { grid-template-columns: minmax(0, 1fr); }
+                #mt-viewer :is(nav, header small) { display: none; }
+            }
+        `);
+        let ui = null; // the pop-up's elements, while it is open
+        let entries = []; // { url, name, icon, group, folder, button }
+        let index = 0;
+        let request = 0; // goes up with each file shown, so late answers can be ignored
+        let abort = null;
+        let blobUrl = '';
+
+        const pathOf = (link) => {
+            const url = new URL(link.href, location.href);
+            return url.origin === location.origin ? url.pathname : '';
+        };
+        const isFolder = (link) => pathOf(link).endsWith(FOLDER);
+        const isFile = (link) => pathOf(link).endsWith(RESOURCE)
+            || (pathOf(link).includes('/pluginfile.php/') && Boolean(kindOf(pathOf(link))));
+
+        const lastPart = (path) => {
+            const part = path.split('/').pop();
+            try {
+                return decodeURIComponent(part);
+            } catch (error) {
+                return part; // not valid encoding, so show it as it is
+            }
+        };
+
+        /** A link's name, without labels meant for screen readers such as "File". */
+        function linkName(link) {
+            const copy = (link.querySelector('.instancename') || link).cloneNode(true);
+            copy.querySelectorAll('.accesshide, .sr-only').forEach((node) => node.remove());
+            return copy.textContent.trim() || lastPart(pathOf(link));
+        }
+
+        function entryFor(link) {
+            const item = link.closest('li.activity');
+            const icon = item && item.querySelector('.activityicon');
+            const section = item && item.closest('li.section');
+            const outer = section && section.parentElement.closest('li.section');
+            const heading = (node) => {
+                const title = node && node.querySelector('.sectionname, .accesshide[data-for="section_title"]');
+                return title ? title.textContent.trim().replace(/_/g, ' ') : '';
+            };
+            return {
+                url: link.href,
+                name: linkName(link),
+                icon: icon ? icon.src : '',
+                group: [heading(outer), heading(section)].filter(Boolean).join(' · '),
+                folder: isFolder(link),
+            };
+        }
+
+        /** Every file the page is showing now: on a course page, the chosen section or the filter's matches. */
+        function filesOnPage() {
+            const seen = new Set();
+            return [...document.querySelectorAll('#region-main a[href]')]
+                .filter((link) => link.getClientRects().length && (isFile(link) || isFolder(link)))
+                .map(entryFor)
+                .filter(({ url }) => !seen.has(url) && seen.add(url));
+        }
+
+        async function get(url) {
+            const response = await fetch(url, { credentials: 'include', signal: abort.signal });
+            if (!response.ok) {
+                throw new Error(`Moodle answered with error ${response.status}.`);
+            }
+            if (new URL(response.url).pathname.startsWith('/login/')) {
+                throw new Error('Your Moodle session has ended. Reload the page and log in again.');
+            }
+            return response;
+        }
+
+        /** The name Moodle gives a file when it sends it. */
+        function fileName(response) {
+            const header = response.headers.get('Content-Disposition') || '';
+            const encoded = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+            const plain = /filename\s*=\s*"?([^";]+)/i.exec(header);
+            return encoded || !plain ? lastPart(encoded ? encoded[1] : new URL(response.url).pathname) : plain[1];
+        }
+
+        /** Replaces a folder in the list with the files inside it. */
+        async function openFolder(folder) {
+            const response = await get(folder.url);
+            const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+            const seen = new Set();
+            return [...page.querySelectorAll('a[href*="/mod_folder/content/"]')]
+                .map((link) => new URL(link.getAttribute('href'), folder.url))
+                .filter((url) => url.origin === location.origin && !seen.has(url.pathname) && seen.add(url.pathname))
+                .map((url) => ({
+                    url: url.href,
+                    name: lastPart(url.pathname),
+                    icon: '',
+                    group: [folder.group, folder.name].filter(Boolean).join(' · '),
+                }));
+        }
+
+        // ---- Drawing
+
+        /** Shows an element or, without one, the document frame, which must stay put: moving it reloads it. */
+        function setStage(node) {
+            [...ui.stage.children].filter((child) => child !== ui.frame).forEach((child) => child.remove());
+            // Covered, not hidden: browsers pause hidden frames, and the slides would never finish.
+            ui.frame.inert = Boolean(node);
+            if (node) {
+                ui.stage.append(node);
+            }
+        }
+
+        function message(text) {
+            setStage(element('p', '', text));
+        }
+
+        async function showFile(entry, id) {
+            // "redirect" asks for the file itself where Moodle would show a page around it.
+            const url = new URL(entry.url);
+            if (url.pathname.endsWith(RESOURCE)) {
+                url.searchParams.set('redirect', '1');
+            }
+            const response = await get(url);
+            const name = fileName(response);
+            const kind = kindOf(name);
+            if (/^text\/html/.test(response.headers.get('Content-Type')) && !/\.html?$/i.test(name)) {
+                throw new Error('Moodle sent a page instead of a file. Use "Open in Moodle" to see it.');
+            }
+            const blob = await response.blob();
+            if (id !== request) {
+                return;
+            }
+            const types = { pdf: 'application/pdf', svg: 'image/svg+xml' };
+            const type = types[extensionOf(name)] || blob.type;
+            blobUrl = URL.createObjectURL(new Blob([blob], { type }));
+            ui.download.href = blobUrl;
+            ui.download.download = name;
+            ui.download.hidden = false;
+            ui.title.title = name;
+
+            if (kind === 'docx' || kind === 'pptx') {
+                await ui.frameReady;
+                if (id === request) {
+                    ui.frame.contentWindow.postMessage({ id, kind, file: blob }, '*');
+                }
+            } else if (kind === 'text') {
+                const text = await blob.slice(0, 2 ** 21).text();
+                if (id === request) {
+                    const cut = blob.size > 2 ** 21 ? '\n\n[Only the first 2 MB is shown.]' : '';
+                    setStage(element('pre', '', text, cut));
+                }
+            } else if (kind) {
+                const audio = kind === 'media' && blob.type.startsWith('audio/');
+                const node = element({ pdf: 'iframe', image: 'img', media: audio ? 'audio' : 'video' }[kind], '');
+                node.controls = true;
+                node.title = name;
+                node.alt = name;
+                node.src = blobUrl;
+                setStage(node);
+            } else {
+                message(`There is no preview for this type of file (${name}). You can download it instead.`);
+            }
+        }
+
+        async function show(position) {
+            const entry = entries[position];
+            index = position;
+            request += 1;
+            const id = request;
+            if (abort) {
+                abort.abort();
+            }
+            abort = new AbortController();
+            URL.revokeObjectURL(blobUrl);
+            ui.frameReady.then(() => {
+                if (ui && id === request) {
+                    ui.frame.contentWindow.postMessage({ id }, '*'); // clear the last file
+                }
+            });
+            ui.title.textContent = entry.name;
+            ui.title.title = '';
+            ui.download.hidden = true;
+            ui.original.href = entry.url;
+            updateList();
+            message('Loading…');
+            try {
+                if (entry.folder) {
+                    const files = await openFolder(entry);
+                    if (id !== request) {
+                        return;
+                    }
+                    if (!files.length) {
+                        message('This folder is empty.');
+                        return;
+                    }
+                    entries.splice(position, 1, ...files);
+                    drawList();
+                    show(position);
+                    return;
+                }
+                await showFile(entry, id);
+            } catch (error) {
+                if (ui && id === request) {
+                    message(`This file could not be shown. ${error.message}`);
+                }
+            }
+        }
+
+        function step(by) {
+            if (entries[index + by]) {
+                show(index + by);
+            }
+        }
+
+        // ---- The pop-up
+
+        function updateList() {
+            entries.forEach(({ button }, position) => {
+                button.setAttribute('aria-current', String(position === index));
+            });
+            entries[index].button.scrollIntoView({ block: 'nearest' });
+            ui.position.textContent = `${index + 1} of ${entries.length}`;
+            ui.previous.disabled = index === 0;
+            ui.next.disabled = index === entries.length - 1;
+        }
+
+        function drawList() {
+            const rows = [];
+            let last = '';
+            entries.forEach((entry) => {
+                if (entry.group !== last) {
+                    rows.push(element('h3', '', entry.group || 'Other files'));
+                    last = entry.group;
+                }
+                const button = element('button', '', entry.folder ? `${entry.name} (folder)` : entry.name);
+                button.type = 'button';
+                if (entry.icon) {
+                    const icon = element('img', '');
+                    icon.src = entry.icon;
+                    icon.alt = '';
+                    button.prepend(icon);
+                }
+                button.addEventListener('click', () => show(entries.indexOf(entry)));
+                entry.button = button;
+                rows.push(button);
+            });
+            ui.list.replaceChildren(...rows);
+        }
+
+        function onMessage({ source, data }) {
+            if (!ui || source !== ui.frame.contentWindow || !data) {
+                return;
+            }
+            if (data.ready) {
+                ui.markReady();
+            } else if (data.key) {
+                onKey(data);
+            } else if (data.id === request) {
+                if (data.done) {
+                    setStage(null);
+                } else {
+                    message(`This file could not be shown. ${data.offline
+                        ? 'The viewer could not be downloaded.'
+                        : 'It may be damaged or protected by a password.'} You can still download it.`);
+                }
+            }
+        }
+
+        function onKey({ key, target }) {
+            if (key === 'Escape') {
+                ui.dialog.close();
+            } else if (!(target instanceof HTMLMediaElement) && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+                step(key === 'ArrowLeft' ? -1 : 1);
+            }
+        }
+
+        function close() {
+            request += 1;
+            abort.abort();
+            URL.revokeObjectURL(blobUrl);
+            window.removeEventListener('message', onMessage);
+            window.removeEventListener('keydown', onKey);
+            ui.dialog.remove();
+            document.documentElement.style.overflow = ui.overflow;
+            ui = null;
+        }
+
+        function open(link) {
+            const control = (tag, label, title, onClick) => {
+                const node = element(tag, 'btn btn-sm btn-secondary', label);
+                node.title = title;
+                if (tag === 'button') {
+                    node.type = 'button';
+                    node.setAttribute('aria-label', title);
+                    node.addEventListener('click', onClick);
+                }
+                return node;
+            };
+            ui = {
+                title: element('h2', ''),
+                position: element('small', ''),
+                previous: control('button', '‹', 'Previous file (←)', () => step(-1)),
+                next: control('button', '›', 'Next file (→)', () => step(1)),
+                download: control('a', 'Download', 'Save this file'),
+                original: control('a', 'Open in Moodle', 'Open this the usual way, in a new tab'),
+                list: element('nav', ''),
+                stage: element('div', 'mt-stage'),
+                frame: element('iframe', ''),
+                overflow: document.documentElement.style.overflow,
+            };
+            ui.original.target = '_blank';
+            ui.title.id = 'mt-viewer-title';
+            ui.list.setAttribute('aria-label', 'Files');
+            ui.frame.title = 'Document';
+            ui.frame.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
+            ui.frame.srcdoc = officeFrameHtml();
+            ui.frameReady = new Promise((resolve) => {
+                ui.markReady = resolve;
+            });
+            ui.stage.append(ui.frame);
+            const closeButton = control('button', '✕', 'Close (Esc)', () => ui.dialog.close());
+            ui.dialog = element('dialog', '', element('div', '',
+                element('header', '', ui.title, ui.position, ui.previous, ui.next,
+                    ui.download, ui.original, closeButton),
+                ui.list, ui.stage));
+            ui.dialog.id = 'mt-viewer';
+            ui.dialog.setAttribute('aria-labelledby', ui.title.id);
+            ui.dialog.addEventListener('close', close);
+            ui.dialog.addEventListener('click', (event) => {
+                if (event.target === ui.dialog) {
+                    ui.dialog.close(); // the backdrop
+                }
+            });
+            window.addEventListener('message', onMessage);
+            window.addEventListener('keydown', onKey);
+            document.body.append(ui.dialog);
+            document.documentElement.style.overflow = 'hidden';
+            ui.dialog.showModal();
+
+            entries = filesOnPage();
+            let position = entries.findIndex(({ url }) => url === link.href);
+            if (position < 0) {
+                entries = [entryFor(link)];
+                position = 0;
+            }
+            drawList();
+            show(position);
+        }
+
+        function onClick(event) {
+            const link = event.target.closest('#region-main a[href]');
+            if (!link || event.defaultPrevented || event.button !== 0
+                || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
+                || document.body.classList.contains('editing') || !(isFile(link) || isFolder(link))) {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation(); // Moodle opens some files in a new window from here
+            open(link);
+        }
+
+        return {
+            enable() {
+                style.enable();
+                document.addEventListener('click', onClick, true);
+            },
+            disable() {
+                document.removeEventListener('click', onClick, true);
+                if (ui) {
+                    ui.dialog.close();
+                }
+                style.disable();
+            },
+        };
+    }
+
     // ------------------------------------------------------------ Keep-alive
 
     // Error codes that mean this page's session is over, so retrying is pointless.
@@ -1176,6 +1806,7 @@
         { key: 'tidyTitles', label: 'Tidy course titles', ...tidyTitlesFeature() },
         { key: 'courseColours', label: 'Colour-code courses', ...courseColoursFeature() },
         { key: 'coursePages', label: 'Tidy course pages', ...coursePagesFeature() },
+        { key: 'filePopup', label: 'Open files in a pop-up', ...filePopupFeature() },
         { key: 'keepAlive', label: 'Keep session alive', ...keepAliveFeature() },
     ];
 

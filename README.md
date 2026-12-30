@@ -15,6 +15,7 @@ Each one can be switched on or off by itself. All are on at first.
 | **Tidy course titles** | Splits titles like `AB123[A] — Example Module (2026-27:Year-long)` into module code, name and semester, in the list and summary views. Lets you [rename courses](#course-names). |
 | **Colour-code courses** | Adds a coloured edge to each course, based on its category, in the list and summary views. Timeline entries, recently accessed items and the "My courses" menu get the same colours. You can [choose the colours](#category-colours). |
 | **Tidy course pages** | Replaces the collapsing sections on a course page with a [list of sections](#course-pages) that stays put, and shows subsections such as lectures side by side. |
+| **Open files in a pop-up** | Shows PowerPoint, Word, PDF, image, video, sound and text files [on top of the page](#file-pop-up) instead of downloading them, with a list of the other files to flick through. |
 | **Keep session alive** | Asks Moodle to extend your session every 10 minutes while a Moodle page is open. If the session ends anyway, it tells you once and stops. |
 
 > [!WARNING]
@@ -51,6 +52,16 @@ Choose a section on the left to see only that one, or **Everything** for the who
 
 **Filter this course** searches every section by item name, type (such as "forum"), description and heading. For example, `maths lecture 2` finds everything in that lecture. Press Escape to clear it.
 
+### File pop-up
+
+Click a file or folder on a Moodle page to open it. The list on the left has every other file the page is showing: on a tidied course page, those in the chosen section or matching the filter. Opening a folder adds its files to the list.
+
+- <kbd>←</kbd> and <kbd>→</kbd> go to the previous and next file, and <kbd>Esc</kbd> closes the pop-up. After you click inside a PDF, use the buttons instead.
+- **Download** saves the file. **Open in Moodle** opens it the usual way in a new tab, as does Ctrl+click on the original link.
+- PowerPoint slides show their speaker notes underneath.
+
+PowerPoint and Word files are redrawn by the script, so fonts and layout can differ a little from the original, and animations do not play. Old `.ppt` and `.doc` files, spreadsheets and other types have no preview, only a download button.
+
 ### Advanced
 
 Sizes and timings are in the `CONFIG` block at the top of the script. An update replaces your edits to `CONFIG`, but not your switches, colours, course names or chosen sections.
@@ -63,12 +74,17 @@ Sizes and timings are in the `CONFIG` block at the top of the script. An update 
 - Hidden alerts can include notices such as planned downtime.
 - Courses in the card view are not coloured, because Moodle does not show their category there.
 - Course pages are only tidied if the course uses the "Collapsed Topics" layout, with headings that open and close. They are left alone while editing is on.
+- The file pop-up is off while editing is on. On narrow screens it has no file list, only the previous and next buttons.
 - The settings card is hidden while you are customising the dashboard.
 - The keep-alive cannot run while the computer is asleep.
 
 ## Privacy
 
-The script contacts only your Moodle site, and only for the keep-alive. Tampermonkey stores your settings in your browser, along with the titles and categories of the courses you have seen in your course list, and the section you last chose in each course.
+The script contacts your Moodle site for the keep-alive and for files you open. As with a normal click, Moodle records each file you open as viewed.
+
+The first time you open a PowerPoint or Word file on a page, it also downloads a viewer from the public library host [jsDelivr](https://www.jsdelivr.com/), which therefore sees your IP address, but not the file or which page you are on. Your files are never uploaded. The viewers are fixed versions, checked against a hash before they run, and they run in a sandbox that cannot reach Moodle or your session. They are [docx-preview](https://github.com/VolodymyrBaydalka/docxjs), [pptx-renderer](https://github.com/aiden0z/pptx-renderer) and [JSZip](https://github.com/Stuk/jszip). To avoid this, turn off "Open files in a pop-up".
+
+Tampermonkey stores your settings in your browser, along with the titles and categories of the courses you have seen in your course list, and the section you last chose in each course.
 
 ## Licence
 

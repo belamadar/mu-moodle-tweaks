@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Moodle Tweaks
 // @namespace    https://github.com/belamadar/mu-moodle-tweaks
-// @version      3.5.0
+// @version      3.5.1
 // @description  Compact navbar, hidden alerts, a cleaner colour-coded course list, tidier course pages, a file viewer and session keep-alive for Maynooth University Moodle
 // @author       belamadar
 // @license      GPL-3.0
@@ -1053,22 +1053,23 @@
 
     // --------------------------------------------------------- File pop-up
 
-    // Fetched the first time a Word or PowerPoint file is opened, never before.
+    // Downloaded the first time a Word or PowerPoint file is opened, then kept in the browser.
+    // Not a @resource, because Tampermonkey would load those into every Moodle page.
     // To update one, change its version and its hash together:
     //   curl -s <url> | openssl dgst -sha256 -binary | base64
     const CDN = 'https://cdn.jsdelivr.net';
     const VIEWER_LIBRARIES = {
         zip: { // JSZip, MIT or GPL-3.0
             url: `${CDN}/npm/jszip@3.10.2/dist/jszip.min.js`,
-            integrity: 'sha256-f4ObLUaIuEXBBev10vmAMHX5HqD+cr2qwXbDoE3T0sE=',
+            sha256: 'f4ObLUaIuEXBBev10vmAMHX5HqD+cr2qwXbDoE3T0sE=',
         },
         docx: { // docx-preview, Apache-2.0
             url: `${CDN}/npm/docx-preview@0.4.1/dist/docx-preview.min.js`,
-            integrity: 'sha256-xKEzxloRJ5njWxQ8Vy3/+ekjo785tf07B6BqoPj1MMI=',
+            sha256: 'xKEzxloRJ5njWxQ8Vy3/+ekjo785tf07B6BqoPj1MMI=',
         },
         pptx: { // pptx-renderer, Apache-2.0
             url: `${CDN}/npm/@aiden0z/pptx-renderer@1.4.0/dist/aiden0z-pptx-renderer.browser.es.js`,
-            integrity: 'sha256-7tltt5qDAO9mpX6KX08sBqXLeKwwt+7NXfkhwFrFBps=',
+            sha256: '7tltt5qDAO9mpX6KX08sBqXLeKwwt+7NXfkhwFrFBps=',
         },
     };
 
@@ -1085,44 +1086,75 @@
     const kindOf = (name) => Object.keys(FILE_KINDS).find((kind) => FILE_KINDS[kind].includes(extensionOf(name)));
 
     /**
+     * Returns one of VIEWER_LIBRARIES as a Blob, from the browser's cache if it is there.
+     * Always checked against its hash, because anything on Moodle's site can write to that cache.
+     */
+    const viewerLibrary = (() => {
+        const CACHE = 'moodle-tweaks-viewers';
+        const loading = {};
+
+        async function isGenuine(blob, sha256) {
+            const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
+            return btoa(String.fromCharCode(...hash)) === sha256;
+        }
+
+        async function load({ url, sha256 }) {
+            // The cache may be unavailable, in private windows for example.
+            const cache = await caches.open(CACHE).catch(() => null);
+            const saved = cache && await cache.match(url).catch(() => null);
+            if (saved) {
+                const blob = await saved.blob();
+                if (await isGenuine(blob, sha256)) {
+                    return blob;
+                }
+            }
+            const response = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+            const blob = await response.blob();
+            if (!response.ok || !await isGenuine(blob, sha256)) {
+                throw new Error(`Unexpected content from ${url}`);
+            }
+            if (cache) {
+                const current = Object.values(VIEWER_LIBRARIES).map((library) => library.url);
+                cache.put(url, new Response(blob))
+                    .then(() => cache.keys())
+                    .then((keys) => keys.filter((key) => !current.includes(key.url)).map((key) => cache.delete(key)))
+                    .catch(() => {}); // no room, so it is downloaded again next time
+            }
+            return blob;
+        }
+
+        return (name) => {
+            loading[name] = loading[name] || load(VIEWER_LIBRARIES[name]).catch((error) => {
+                delete loading[name]; // so that the next file tries again
+                console.warn(LOG_PREFIX, error);
+                throw new Error('The viewer could not be downloaded.');
+            });
+            return loading[name];
+        };
+    })();
+
+    /**
      * Runs inside the frame that draws Word and PowerPoint files, not in this script:
      * it is passed there as text, so it can use nothing from outside itself.
      */
-    function officeFrame(libraries) {
-        const loading = {};
+    function officeFrame() {
+        const libraries = {}; // name: promise that it has loaded
         let current = 0;
         let viewer = null;
 
         const reply = (message) => parent.postMessage(message, '*');
 
-        function script({ url, integrity }) {
-            loading[url] = loading[url] || new Promise((resolve, reject) => {
+        function loadLibrary(name, code) {
+            const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+            return name === 'pptx' ? import(url) : new Promise((resolve, reject) => {
                 const node = document.createElement('script');
-                Object.assign(node, { src: url, integrity, crossOrigin: 'anonymous', onload: resolve });
-                node.onerror = () => {
-                    delete loading[url]; // so that the next file tries again
-                    reject(Object.assign(new Error(`${url} did not load`), { offline: true }));
-                };
+                Object.assign(node, { src: url, onload: resolve, onerror: reject });
                 document.head.append(node);
             });
-            return loading[url];
-        }
-
-        function pptxModule() {
-            const { url, integrity } = libraries.pptx;
-            loading.pptx = loading.pptx || fetch(url, { integrity, credentials: 'omit' })
-                .then((response) => response.blob())
-                .then((code) => import(URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))))
-                .catch((error) => {
-                    delete loading.pptx;
-                    throw Object.assign(error, { offline: true });
-                });
-            return loading.pptx;
         }
 
         async function drawWord(file, root) {
-            await script(libraries.zip);
-            await script(libraries.docx);
+            await libraries.docx;
             await window.docx.renderAsync(file, root, null, { useBase64URL: true });
             // Word writes bullets as codes for its Symbol and Wingdings fonts, which show as
             // nothing, or as boxes, on computers without them.
@@ -1141,7 +1173,7 @@
 
         /** Speaker notes as { slide number: text }, which the slide library leaves out. */
         async function speakerNotes(file) {
-            await script(libraries.zip);
+            await libraries.zip;
             const zip = await window.JSZip.loadAsync(file);
             const xml = async (path) => new DOMParser()
                 .parseFromString(await zip.file(path).async('string'), 'application/xml');
@@ -1167,7 +1199,7 @@
         }
 
         async function drawSlides(file, root, id) {
-            const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await pptxModule();
+            const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await libraries.pptx;
             if (id !== current) {
                 return;
             }
@@ -1185,6 +1217,7 @@
                 return;
             }
             viewer = drawn;
+            reply({ id, done: true }); // the notes can follow
             const slides = [...root.querySelectorAll('[data-slide-index]')];
             const notes = await speakerNotes(file).catch(() => ({}));
             slides.forEach((slide, index) => {
@@ -1199,6 +1232,14 @@
 
         window.addEventListener('message', async ({ source, data }) => {
             if (source !== parent) {
+                return;
+            }
+            if (data.libraries) {
+                Object.entries(data.libraries).forEach(([name, code]) => {
+                    // One at a time, because docx-preview needs JSZip to be there first.
+                    const before = name === 'docx' ? libraries.zip : null;
+                    libraries[name] = libraries[name] || Promise.resolve(before).then(() => loadLibrary(name, code));
+                });
                 return;
             }
             const { id, kind, file } = data;
@@ -1220,7 +1261,7 @@
                 reply({ id, done: true });
             } catch (error) {
                 console.warn('[Moodle Tweaks]', error);
-                reply({ id, offline: Boolean(error && error.offline) });
+                reply({ id, failed: true });
             }
         });
         window.addEventListener('keydown', ({ key }) => {
@@ -1242,12 +1283,12 @@
     }
 
     // The frame is sandboxed with no access to Moodle, and this policy lets it contact
-    // only the library host, so nothing inside a file can use or send your data.
+    // no other site, so nothing inside a file can use or send your data.
     function officeFrameHtml() {
         return `<!DOCTYPE html><html><head><meta charset="utf-8"><base target="_blank">
             <meta name="referrer" content="no-referrer">
             <meta http-equiv="Content-Security-Policy" content="default-src 'none';
-                script-src 'unsafe-inline' blob: ${CDN}; connect-src ${CDN}; style-src 'unsafe-inline';
+                script-src 'unsafe-inline' blob:; style-src 'unsafe-inline';
                 img-src blob: data:; media-src blob: data:; font-src blob: data:">
             <style>
                 body { margin: 0; background: #e4e7e9; }
@@ -1258,13 +1299,14 @@
                 .notes { margin: 0 0 1.5rem; padding: 0.5rem 0.75rem; background: #fff8dc;
                     border-left: 3px solid #c9b458; font: 0.875rem/1.5 system-ui, sans-serif; white-space: pre-wrap; }
                 .notes::before { content: "Speaker notes"; display: block; font-weight: 600; }
-            </style></head><body><script>(${officeFrame})(${JSON.stringify(VIEWER_LIBRARIES)})</script></body></html>`;
+            </style></head><body><script>(${officeFrame})()</script></body></html>`;
     }
 
     /** Opens files in a pop-up, beside a list of the other files on the page. */
     function filePopupFeature() {
         const RESOURCE = '/mod/resource/view.php';
         const FOLDER = '/mod/folder/view.php';
+        const KEEP_BYTES = 200 * 2 ** 20;
         const style = cssFeature(`
             #mt-viewer {
                 width: min(96vw, 100rem); max-width: none; height: 94vh; max-height: none; padding: 0;
@@ -1317,6 +1359,7 @@
         let request = 0; // goes up with each file shown, so late answers can be ignored
         let abort = null;
         let blobUrl = '';
+        const files = new Map(); // files shown so far, as { url: { name, blob } }
 
         const pathOf = (link) => {
             const url = new URL(link.href, location.href);
@@ -1420,7 +1463,33 @@
             setStage(element('p', '', text));
         }
 
-        async function showFile(entry, id) {
+        /** Gets a viewer into the document frame. Called early where possible, to save time. */
+        async function prepareViewer(kind) {
+            const { frame, frameReady } = ui;
+            const names = kind === 'docx' ? ['zip', 'docx'] : ['zip', 'pptx'];
+            const blobs = await Promise.all(names.map(viewerLibrary));
+            await frameReady;
+            if (frame.contentWindow) { // still open
+                frame.contentWindow.postMessage({
+                    libraries: Object.fromEntries(names.map((name, i) => [name, blobs[i]])),
+                }, '*');
+            }
+        }
+
+        /** The viewer a file will probably need, going by its icon or name; its real name comes with the file. */
+        function likelyViewer({ icon, name }) {
+            const kind = kindOf(name);
+            if (icon.includes('/f/powerpoint') || kind === 'pptx') {
+                return 'pptx';
+            }
+            return icon.includes('/f/document') || kind === 'docx' ? 'docx' : '';
+        }
+
+        /** Downloads a file, or returns the copy from the last time it was shown on this page. */
+        async function download(entry) {
+            if (files.has(entry.url)) {
+                return files.get(entry.url);
+            }
             // "redirect" asks for the file itself where Moodle would show a page around it.
             const url = new URL(entry.url);
             if (url.pathname.endsWith(RESOURCE)) {
@@ -1428,14 +1497,32 @@
             }
             const response = await get(url);
             const name = fileName(response);
-            const kind = kindOf(name);
             if (/^text\/html/.test(response.headers.get('Content-Type')) && !/\.html?$/i.test(name)) {
                 throw new Error('Moodle sent a page instead of a file. Use "Open in Moodle" to see it.');
             }
-            const blob = await response.blob();
+            const file = { name, blob: await response.blob() };
+            files.set(entry.url, file);
+            // Forget the oldest files once they add up to too much memory.
+            let size = [...files.values()].reduce((sum, { blob }) => sum + blob.size, 0);
+            for (const [oldUrl, old] of files) {
+                if (size <= KEEP_BYTES || old === file) {
+                    break;
+                }
+                files.delete(oldUrl);
+                size -= old.blob.size;
+            }
+            return file;
+        }
+
+        async function showFile(entry, id) {
+            if (likelyViewer(entry)) {
+                prepareViewer(likelyViewer(entry)).catch(() => {}); // reported below, if it matters
+            }
+            const { name, blob } = await download(entry);
             if (id !== request) {
                 return;
             }
+            const kind = kindOf(name);
             const types = { pdf: 'application/pdf', svg: 'image/svg+xml' };
             const type = types[extensionOf(name)] || blob.type;
             blobUrl = URL.createObjectURL(new Blob([blob], { type }));
@@ -1445,7 +1532,7 @@
             ui.title.title = name;
 
             if (kind === 'docx' || kind === 'pptx') {
-                await ui.frameReady;
+                await prepareViewer(kind);
                 if (id === request) {
                     ui.frame.contentWindow.postMessage({ id, kind, file: blob }, '*');
                 }
@@ -1491,15 +1578,15 @@
             message('Loading…');
             try {
                 if (entry.folder) {
-                    const files = await openFolder(entry);
+                    const contents = await openFolder(entry);
                     if (id !== request) {
                         return;
                     }
-                    if (!files.length) {
+                    if (!contents.length) {
                         message('This folder is empty.');
                         return;
                     }
-                    entries.splice(position, 1, ...files);
+                    entries.splice(position, 1, ...contents);
                     drawList();
                     show(position);
                     return;
@@ -1565,9 +1652,8 @@
                 if (data.done) {
                     setStage(null);
                 } else {
-                    message(`This file could not be shown. ${data.offline
-                        ? 'The viewer could not be downloaded.'
-                        : 'It may be damaged or protected by a password.'} You can still download it.`);
+                    message('This file could not be shown. It may be damaged or protected by a password. '
+                        + 'You can still download it.');
                 }
             }
         }

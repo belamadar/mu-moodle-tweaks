@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Moodle Tweaks
 // @namespace    https://github.com/belamadar/mu-moodle-tweaks
-// @version      3.3.0
-// @description  Compact navbar, hidden alerts, a cleaner colour-coded course list and session keep-alive for Maynooth University Moodle
+// @version      3.4.0
+// @description  Compact navbar, hidden alerts, a cleaner colour-coded course list, tidier course pages and session keep-alive for Maynooth University Moodle
 // @author       belamadar
 // @license      GPL-3.0
 // @match        https://moodle.maynoothuniversity.ie/*
@@ -35,6 +35,7 @@
             cleanCourseList: true,
             tidyTitles: true,
             courseColours: true,
+            coursePages: true,
             keepAlive: true,
         },
 
@@ -131,6 +132,8 @@
         const { height, logoHeight, avatarSize, iconSize, fontSize } = CONFIG.navbar;
         const page = 'body:has(nav.navbar.fixed-top)';
         return `
+            :root { --mt-navbar-height: ${height}px; } /* for other features */
+
             /* The bar */
             ${page} .navbar.fixed-top { height: ${height}px; }
             ${page} .navbar.fixed-top .navbar-brand { padding-top: 0; padding-bottom: 0; }
@@ -784,6 +787,269 @@
         };
     }
 
+    // ---------------------------------------------------------- Course pages
+
+    // Only the "Collapsed Topics" course layout (format_topcoll), which uses this list.
+    const TOPICS = 'ul.ctopics';
+
+    /**
+     * Replaces the collapsing sections with a fixed list of sections beside the
+     * chosen one, and a filter. Moodle's own headings are hidden, not changed.
+     */
+    function coursePagesFeature() {
+        const CHOSEN_KEY = 'courseSections'; // saved as { courseId: section ID }
+        const page = `body:not(.editing):has(${TOPICS})`;
+        // The theme's rules for this layout are very specific, hence the two IDs.
+        const topics = `${page} #page #region-main ${TOPICS}`;
+        const style = cssFeature(`
+            ${page} #page-header { padding-top: 1rem !important; padding-bottom: 0.5rem !important; }
+            ${page} #page #page-header h1 { font-size: 1.5rem !important; }
+
+            /* The list of sections goes above the course, or beside it if there is room */
+            .course-content:has(> * > #mt-sections) { container-type: inline-size; }
+            #mt-sections { margin-bottom: 1rem; }
+            #mt-sections > div { display: flex; flex-wrap: wrap; gap: 0.125rem; margin-top: 0.5rem; }
+            #mt-sections button {
+                display: flex; justify-content: space-between; gap: 0.75rem; padding: 0.375rem 0.75rem;
+                border: 0; border-radius: 4px; background: none; color: inherit;
+                font-size: 0.9375rem; text-align: left; overflow-wrap: anywhere;
+            }
+            #mt-sections button:enabled:not([aria-current="true"]):hover { background-color: #eef3f4; }
+            #mt-sections button[aria-current="true"] { background-color: #006778; color: #fff; }
+            #mt-sections button:disabled { opacity: 0.55; }
+            #mt-sections button span { font-size: 0.8125rem; opacity: 0.8; white-space: nowrap; }
+            @container (min-width: 44rem) {
+                .course-content > :has(> #mt-sections) {
+                    display: grid; grid-template-columns: 14rem minmax(0, 1fr); column-gap: 1.5rem;
+                    align-items: start;
+                }
+                .course-content > :has(> #mt-sections) > * { grid-column: 2; }
+                .course-content #mt-sections {
+                    grid-area: 1 / 1 / span 20; position: sticky; top: calc(var(--mt-navbar-height, 120px) + 1rem);
+                    max-height: calc(100vh - var(--mt-navbar-height, 120px) - 2rem); overflow-y: auto;
+                }
+                #mt-sections > div { flex-direction: column; }
+            }
+
+            /* Sections: always open, under a plain heading */
+            ${topics} { margin: 0; padding: 0; }
+            ${topics} > .section > .content { margin: 0 0 1.25rem; }
+            ${topics} .sectionhead.toggle { display: none; }
+            ${topics} .toggledsection { display: block; min-height: 0; }
+            .mt-heading { margin: 0 0 0.5rem; padding-bottom: 0.25rem; border-bottom: 1px solid #dee2e6;
+                font-size: 1.125rem; font-weight: 600; }
+
+            /* Sections inside sections, such as lectures: cards, side by side */
+            ${topics} > .section > .content ul.section:has(> .modtype_subsection) {
+                display: grid !important; gap: 0.75rem;
+                grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr));
+            }
+            ${topics} ul.section > .activity:not(.modtype_subsection) { grid-column: 1 / -1; }
+            ${topics} .modtype_subsection > .activity-item { height: 100%; margin: 0; padding: 0; border: 0; }
+            ${topics} .modtype_subsection > .activity-item > .activity-grid,
+            ${topics} .modtype_subsection > .activity-item > .activity-grid > .activity-altcontent,
+            ${topics} .modtype_subsection ul:has(> .delegated-section),
+            ${topics} .delegated-section,
+            ${topics} .delegated-section .section-item { display: block; height: 100%; margin: 0 !important; }
+            ${topics} .delegated-section .section-item {
+                padding: 0.5rem; border: 1px solid #dee2e6; border-radius: 6px;
+            }
+            ${topics} .delegated-section .course-section-header .btn-icon { display: none; }
+            ${topics} .delegated-section .sectionname { padding: 0 0.5rem; font-size: 0.9375rem; font-weight: 600; }
+            ${topics} .delegated-section .content { display: block; margin: 0.25rem 0 0; }
+            ${topics} .delegated-section [data-for="sectioninfo"] { margin: 0 !important; }
+
+            /* Items, one compact line each */
+            ${topics} .activity { margin: 0; padding: 0; border: 0; }
+            ${topics} .activity-item:not(.activityinline) { padding: 0.1875rem 0.5rem; border-radius: 4px; }
+            ${topics} .activity-item:not(.activityinline):hover { background-color: #eef3f4; }
+            ${topics} .activity-item .activityname { display: flex; align-items: center; font-size: 0.9375rem; }
+            ${topics} .activityiconcontainer.smaller { width: 24px; height: 24px; padding: 0; }
+            ${topics} .activityiconcontainer.smaller .activityicon { width: 22px; height: 22px; }
+            ${topics} .local-bfaltformat-access-button { padding: 0 0.25rem; }
+            @media (hover: hover) { /* "Request document conversion", until you point at the item */
+                ${topics} .activity-item:not(:hover, :focus-within) .local-bfaltformat-access-button { opacity: 0; }
+            }
+
+            ${page} [data-mt-hidden] { display: none !important; }
+        `);
+        let enabled = false;
+        let nav = null;
+        let input = null;
+        let sections = []; // { id, node, name, items, button }
+        let chosen = ''; // a section ID, or '' for all of them
+
+        const course = () => String(moodleConfig().courseId);
+
+        /** The files, links and activities in a section, without the subsections that hold them. */
+        const itemsIn = (node) => [...node.querySelectorAll('li.activity:not(.modtype_subsection)')];
+
+        const wordsIn = (text) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+        /** Numbers have to match exactly, so that "lecture 2" does not find "20th". */
+        const matches = (word, words) => (/^\d+$/.test(word)
+            ? words.includes(word)
+            : words.some((other) => other.includes(word)));
+
+        /** The words an item can be found by: its name, type, description and headings. */
+        function searchText(item) {
+            const parts = [...item.querySelectorAll('.instancename, .activity-altcontent')];
+            for (let node = item.closest('li.section'); node; node = node.parentElement.closest('li.section')) {
+                parts.push(node.querySelector('.sectionname, .mt-heading'));
+            }
+            return wordsIn(parts.map((part) => (part ? part.textContent : '')).join(' '));
+        }
+
+        /** Shows what matches the filter or, without one, the chosen section. */
+        function show() {
+            const words = wordsIn(input.value);
+            let total = 0;
+            for (const { id, node, items, button } of sections) {
+                let found = 0;
+                for (const item of items) {
+                    const text = words.length ? searchText(item) : [];
+                    const match = words.every((word) => matches(word, text));
+                    item.toggleAttribute('data-mt-hidden', !match);
+                    found += match ? 1 : 0;
+                }
+                for (const group of node.querySelectorAll('li.modtype_subsection')) {
+                    group.toggleAttribute('data-mt-hidden', words.length > 0
+                        && itemsIn(group).every((item) => item.hasAttribute('data-mt-hidden')));
+                }
+                node.toggleAttribute('data-mt-hidden', words.length
+                    ? found === 0
+                    : button.disabled || (chosen !== '' && chosen !== id));
+                total += found;
+            }
+            for (const button of nav.querySelectorAll('button')) {
+                button.setAttribute('aria-current', String(!words.length && button.value === chosen));
+            }
+            nav.querySelector('[role="status"]').textContent = words.length
+                ? `${total || 'No'} ${total === 1 ? 'match' : 'matches'}` : '';
+        }
+
+        function choose(id) {
+            chosen = id;
+            input.value = '';
+            GM_setValue(CHOSEN_KEY, { ...GM_getValue(CHOSEN_KEY, {}), [course()]: id });
+            show();
+        }
+
+        /** Shows the section that a link such as the course index's "#section-9" points into. */
+        function followLink() {
+            const target = document.getElementById(location.hash.slice(1));
+            const section = target && sections.find(({ node }) => node.contains(target));
+            if (section && !section.button.disabled) {
+                choose(section.id);
+                target.scrollIntoView();
+            }
+        }
+
+        function navButton(id, name, count) {
+            const button = element('button', '', name, ' ', element('span', '', count));
+            button.type = 'button';
+            button.value = id;
+            button.addEventListener('click', () => {
+                choose(id);
+                // Start at the top if the page was scrolled down.
+                const main = document.querySelector('#region-main');
+                const bar = document.querySelector('nav.navbar.fixed-top');
+                const top = main.getBoundingClientRect().top - (bar ? bar.offsetHeight : 0);
+                if (top < 0) {
+                    window.scrollBy(0, top);
+                }
+            });
+            return button;
+        }
+
+        function readSection(node) {
+            const { id } = node.dataset;
+            const title = node.querySelector(`#sectionid-${id}-title`);
+            const name = title ? title.textContent.trim().replace(/_/g, ' ') : `Section ${node.dataset.number}`;
+            const items = itemsIn(node);
+            const body = node.querySelector('.toggledsection') || node.querySelector('.content');
+            const rest = body.cloneNode(true);
+            rest.querySelectorAll('.accesshide').forEach((hidden) => hidden.remove());
+            const empty = !items.length && !rest.textContent.trim() && !rest.querySelector('img, iframe, video, audio');
+            const button = navButton(id, name, empty ? 'empty' : String(items.length || ''));
+            button.disabled = empty;
+            node.querySelector('.content').prepend(element('h3', 'mt-heading', name));
+            return { id, node, name, items, button };
+        }
+
+        function setUp() {
+            const lists = document.querySelectorAll(TOPICS);
+            if (!enabled || nav || !lists.length || document.body.classList.contains('editing')) {
+                return;
+            }
+            sections = [...document.querySelectorAll(`${TOPICS} > li.section[data-id]`)].map(readSection);
+            const total = sections.reduce((sum, { items }) => sum + items.length, 0);
+
+            input = element('input', 'form-control form-control-sm');
+            input.type = 'search';
+            input.placeholder = 'Filter this course';
+            input.setAttribute('aria-label', input.placeholder);
+            input.addEventListener('input', show);
+            input.addEventListener('keydown', (event) => {
+                if (event.key === 'Escape') {
+                    input.value = '';
+                    show();
+                }
+            });
+            const status = element('small', '');
+            status.setAttribute('role', 'status');
+            nav = element('nav', '', input, status, element('div', '',
+                navButton('', 'Everything', String(total)),
+                ...sections.map(({ button }) => button)));
+            nav.id = 'mt-sections';
+            nav.setAttribute('aria-label', 'Course sections');
+            lists[0].before(nav);
+
+            // The lecturer may have removed or emptied the section since last time.
+            const saved = GM_getValue(CHOSEN_KEY, {})[course()];
+            chosen = sections.some(({ id, button }) => id === saved && !button.disabled) ? saved : '';
+            show();
+            window.addEventListener('hashchange', followLink);
+            followLink();
+        }
+
+        // Moodle puts #tcdata right after the last section. Setting up as soon as it
+        // arrives, not when the whole page has loaded, keeps the page from jumping.
+        const arrival = new MutationObserver(() => {
+            if (document.getElementById('tcdata')) {
+                arrival.disconnect();
+                setUp();
+            }
+        });
+
+        return {
+            enable() {
+                enabled = true;
+                style.enable();
+                if (document.readyState === 'loading') {
+                    arrival.observe(document, { childList: true, subtree: true });
+                }
+                whenDomReady(() => {
+                    arrival.disconnect();
+                    setUp();
+                });
+            },
+            disable() {
+                enabled = false;
+                arrival.disconnect();
+                style.disable();
+                if (nav) {
+                    window.removeEventListener('hashchange', followLink);
+                    nav.remove();
+                    nav = null;
+                    document.querySelectorAll('.mt-heading').forEach((heading) => heading.remove());
+                    document.querySelectorAll('[data-mt-hidden]')
+                        .forEach((node) => node.removeAttribute('data-mt-hidden'));
+                }
+            },
+        };
+    }
+
     // ------------------------------------------------------------ Keep-alive
 
     // Error codes that mean this page's session is over, so retrying is pointless.
@@ -909,6 +1175,7 @@
         { key: 'cleanCourseList', label: 'Cleaner course list', ...cssFeature(COURSE_LIST_CSS) },
         { key: 'tidyTitles', label: 'Tidy course titles', ...tidyTitlesFeature() },
         { key: 'courseColours', label: 'Colour-code courses', ...courseColoursFeature() },
+        { key: 'coursePages', label: 'Tidy course pages', ...coursePagesFeature() },
         { key: 'keepAlive', label: 'Keep session alive', ...keepAliveFeature() },
     ];
 

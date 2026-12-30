@@ -14,6 +14,7 @@ Each one can be switched on or off by itself. All are on at first.
 | **Cleaner course list** | Removes the picture and shortcut buttons from each course in the list view. The card and summary views are unchanged. |
 | **Tidy course titles** | Splits titles like `AB123[A] — Example Module (2026-27:Year-long)` into module code, name and semester, in the list and summary views. Lets you [rename courses](#course-names). |
 | **Colour-code courses** | Adds a coloured edge to each course, based on its category, in the list and summary views. Timeline entries, recently accessed items and the "My courses" menu get the same colours. You can [choose the colours](#category-colours). |
+| **Tidy course pages** | Replaces the collapsing sections on a course page with a [list of sections](#course-pages) that stays put, and shows subsections such as lectures side by side. |
 | **Keep session alive** | Asks Moodle to extend your session every 10 minutes while a Moodle page is open. If the session ends anyway, it tells you once and stops. |
 
 > [!WARNING]
@@ -44,9 +45,15 @@ The timeline, recent items and "My courses" menu do not say which category a cou
 
 To rename a course, open its ⋮ menu in the course list and choose **Rename course**. Press Enter to save or Escape to cancel. Save an empty name to go back to the original. Only you see the new name, and only in the course list. The full title shows when you hover over it.
 
+### Course pages
+
+Choose a section on the left to see only that one, or **Everything** for the whole course. The script remembers your choice for each course. Numbers show how many items a section has, and empty sections are greyed out.
+
+**Filter this course** searches every section by item name, type (such as "forum"), description and heading. For example, `maths lecture 2` finds everything in that lecture. Press Escape to clear it.
+
 ### Advanced
 
-Sizes and timings are in the `CONFIG` block at the top of the script. An update replaces your edits to `CONFIG`, but not your switches, colours or course names.
+Sizes and timings are in the `CONFIG` block at the top of the script. An update replaces your edits to `CONFIG`, but not your switches, colours, course names or chosen sections.
 
 ## Limitations
 
@@ -55,12 +62,13 @@ Sizes and timings are in the `CONFIG` block at the top of the script. An update 
 - It does not run on quiz pages, and does nothing to automate or assist with assessments. The keep-alive is therefore off there too, unless another Moodle tab is open.
 - Hidden alerts can include notices such as planned downtime.
 - Courses in the card view are not coloured, because Moodle does not show their category there.
+- Course pages are only tidied if the course uses the "Collapsed Topics" layout, with headings that open and close. They are left alone while editing is on.
 - The settings card is hidden while you are customising the dashboard.
 - The keep-alive cannot run while the computer is asleep.
 
 ## Privacy
 
-The script contacts only your Moodle site, and only for the keep-alive. Tampermonkey stores your settings in your browser, along with the titles and categories of the courses you have seen in your course list.
+The script contacts only your Moodle site, and only for the keep-alive. Tampermonkey stores your settings in your browser, along with the titles and categories of the courses you have seen in your course list, and the section you last chose in each course.
 
 ## Licence
 

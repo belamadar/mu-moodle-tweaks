@@ -35,7 +35,7 @@ Use the switches in either place. Changes apply at once, in every open Moodle ta
 
 ### Category colours
 
-Open **Category colours** under "Colour-code courses" on the settings card. It lists every category found among your courses. Each gets a random colour the first time it is seen, and keeps it. Click a colour to choose your own.
+Open **Category colours** under "Colour-code courses" on the settings card. It lists every category found among your courses. Each gets a random colour the first time it is seen, and keeps it. Click a category to choose another from the 256 xterm colours, and click it again to close the palette.
 
 ### Advanced
 

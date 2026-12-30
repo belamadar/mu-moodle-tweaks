@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Moodle Tweaks
 // @namespace    https://github.com/belamadar/mu-moodle-tweaks
-// @version      3.1.0
+// @version      3.2.0
 // @description  Compact navbar, hidden alerts, a cleaner colour-coded course list and session keep-alive for Maynooth University Moodle
 // @author       belamadar
 // @license      GPL-3.0
@@ -280,17 +280,58 @@
 
     const COLOURS_KEY = 'categoryColours'; // saved as { 'Category name': '#rrggbb' }
 
-    function randomColour() {
-        const hue = Math.random() * 360;
-        const lightness = 0.35 + Math.random() * 0.25;
-        const chroma = 0.7 * Math.min(lightness, 1 - lightness);
-        const channel = (n) => {
-            const k = (n + hue / 30) % 12;
-            const value = lightness - chroma * Math.max(-1, Math.min(k - 3, 9 - k, 1));
-            return Math.round(value * 255).toString(16).padStart(2, '0');
-        };
-        return `#${channel(0)}${channel(8)}${channel(4)}`;
+    /** The hex value of an xterm colour number, 0 to 255. */
+    function xtermHex(number) {
+        const hex = (...channels) => `#${channels.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+        if (number === 7) {
+            return '#c0c0c0';
+        }
+        if (number === 8) {
+            return '#808080';
+        }
+        if (number < 16) {
+            const on = number < 8 ? 128 : 255;
+            return hex(...[1, 2, 4].map((bit) => (number & bit ? on : 0)));
+        }
+        if (number < 232) {
+            const levels = [0, 95, 135, 175, 215, 255];
+            const cube = number - 16;
+            return hex(...[36, 6, 1].map((step) => levels[Math.floor(cube / step) % 6]));
+        }
+        const grey = 8 + 10 * (number - 232);
+        return hex(grey, grey, grey);
     }
+
+    // The colours on offer, as xterm numbers. Each block is filled row by row, or
+    // column by column if it is "down". The cube's columns are ordered so that
+    // neighbouring cells look alike.
+    const run = (start, count, step = 1) => Array.from({ length: count }, (_, n) => start + n * step);
+    const PALETTE = [
+        { columns: 8, numbers: run(0, 16) },
+        { columns: 12, numbers: [...run(232, 12), ...run(255, 12, -1)] },
+        {
+            columns: 12,
+            down: true,
+            numbers: [16, 22, 28, 34, 40, 46, 82, 76, 70, 64, 58, 52].flatMap((n) => run(n, 6)),
+        },
+        {
+            columns: 12,
+            down: true,
+            numbers: [93, 99, 105, 111, 117, 123, 159, 153, 147, 141, 135, 129].flatMap((n) => run(n, 6, -1)),
+        },
+        {
+            columns: 12,
+            down: true,
+            numbers: [160, 166, 172, 178, 184, 190, 226, 220, 214, 208, 202, 196].flatMap((n) => run(n, 6)),
+        },
+    ];
+
+    // Random colours come from the vivid part of the palette, not greys or pastels.
+    const VIVID = run(16, 216).map(xtermHex).filter((hex) => {
+        const channels = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+        return Math.max(...channels) - Math.min(...channels) >= 135;
+    });
+    const randomColour = () => VIVID[Math.floor(Math.random() * VIVID.length)];
 
     /** The random colour, out of a handful, whose hue is furthest from those in use. */
     function distinctColour(used) {
@@ -311,13 +352,32 @@
             .block_myoverview .course-listitem[data-mt-coloured] {
                 border-left: ${CONFIG.courseColours.borderWidth}px solid var(--mt-category-colour) !important;
             }
+            .mt-category {
+                display: flex; align-items: center; width: 100%; padding: 0.125rem 0;
+                border: 0; background: none; color: inherit; text-align: left;
+            }
+            .mt-swatch {
+                flex: none; width: 2.1875rem; height: 1.25rem; margin-right: 0.5rem;
+                border: 1px solid #8f959e; border-radius: 4px;
+            }
+            .mt-palette { max-width: 16rem; margin: 0.25rem 0 0.75rem; }
+            .mt-palette-block { display: grid; gap: 1px; margin-bottom: 0.375rem; }
+            .mt-palette input {
+                appearance: none; width: 100%; height: 1rem; margin: 0;
+                border-radius: 2px; cursor: pointer;
+            }
+            .mt-palette input:is(:checked, :focus-visible) {
+                position: relative; outline: 2px solid #000; box-shadow: 0 0 0 4px #fff;
+            }
         `);
         const load = () => new Map(Object.entries(GM_getValue(COLOURS_KEY, {})));
         const save = () => GM_setValue(COLOURS_KEY, Object.fromEntries(colours));
         let colours = load();
         let enabled = false;
         let panel = null; // the collapsible list on the settings card
-        const inputs = new Map(); // category name -> its colour input in the panel
+        const swatches = new Map(); // category name -> its swatch in the panel
+        let palette = null; // built on first use, then moved to the category being edited
+        let editing = null; // name of that category, or null while the palette is closed
 
         function colourCourses() {
             const courses = [];
@@ -344,22 +404,61 @@
             updatePanel();
         }
 
-        function colourRow(name) {
-            const input = element('input', 'me-2 p-0');
-            input.type = 'color';
-            input.style.cssText = 'flex:none;width:2.1875rem;height:1.5rem;cursor:pointer';
-            // "input" fires while choosing, for a live preview; "change" fires when done.
-            input.addEventListener('input', () => {
-                colours.set(name, input.value);
-                colourCourses();
+        function buildPalette() {
+            // Radio buttons, so the arrow keys move around and Tab skips past.
+            const blocks = PALETTE.map(({ columns, down, numbers }) => {
+                const block = element('div', 'mt-palette-block', ...numbers.map((number) => {
+                    const cell = element('input', '');
+                    cell.type = 'radio';
+                    cell.name = 'mt-palette';
+                    cell.value = xtermHex(number);
+                    cell.title = `${String(number).padStart(3, '0')} ${cell.value}`;
+                    cell.setAttribute('aria-label', cell.title);
+                    cell.style.backgroundColor = cell.value;
+                    return cell;
+                }));
+                block.style.gridTemplateColumns = `repeat(${columns}, 1fr)`;
+                if (down) {
+                    block.style.gridTemplateRows = `repeat(${numbers.length / columns}, auto)`;
+                    block.style.gridAutoFlow = 'column';
+                }
+                return block;
             });
-            input.addEventListener('change', () => {
-                colours = load().set(name, input.value);
+            const node = element('div', 'mt-palette', ...blocks);
+            node.setAttribute('role', 'radiogroup');
+            node.addEventListener('change', (event) => {
+                colours = load().set(editing, event.target.value);
                 save();
                 colourCourses();
             });
-            inputs.set(name, input);
-            return element('label', 'd-flex align-items-center mb-1', input, name);
+            return node;
+        }
+
+        /** Opens the palette under a category, or closes it with null. */
+        function editCategory(name) {
+            editing = name;
+            swatches.forEach((swatch, other) => {
+                swatch.parentElement.setAttribute('aria-expanded', String(other === name));
+            });
+            if (name === null) {
+                if (palette) {
+                    palette.remove();
+                }
+                return;
+            }
+            palette = palette || buildPalette();
+            palette.setAttribute('aria-label', `Colour for ${name}`);
+            swatches.get(name).parentElement.after(palette);
+            updatePanel();
+        }
+
+        function categoryRow(name) {
+            const swatch = element('span', 'mt-swatch');
+            swatches.set(name, swatch);
+            const button = element('button', 'mt-category', swatch, name);
+            button.type = 'button';
+            button.addEventListener('click', () => editCategory(editing === name ? null : name));
+            return button;
         }
 
         function updatePanel() {
@@ -367,14 +466,24 @@
                 return;
             }
             panel.hidden = !enabled;
-            // Rebuild only for a new category, as that would close an open colour picker.
-            if ([...colours.keys()].some((name) => !inputs.has(name))) {
+            if ([...colours.keys()].some((name) => !swatches.has(name))) {
                 const names = [...colours.keys()].sort((a, b) => a.localeCompare(b));
-                panel.lastChild.replaceChildren(...names.map(colourRow));
+                panel.lastChild.replaceChildren(...names.map(categoryRow));
+                editCategory(null);
             }
-            inputs.forEach((input, name) => {
-                input.value = colours.get(name);
+            swatches.forEach((swatch, name) => {
+                swatch.style.backgroundColor = colours.get(name);
             });
+            if (editing !== null) {
+                // Some colours are in the palette twice, so keep a cell that already matches.
+                const cells = [...palette.querySelectorAll('input')];
+                const matches = cells.filter((cell) => cell.value === colours.get(editing));
+                if (!matches.some((cell) => cell.checked)) {
+                    cells.forEach((cell) => {
+                        cell.checked = cell === matches[0];
+                    });
+                }
+            }
         }
 
         // Moodle rebuilds the list on paging, sorting, filtering and searching.

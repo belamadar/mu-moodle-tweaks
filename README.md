@@ -1,59 +1,65 @@
-# Moodle Tweaks Userscript
+# Moodle Tweaks
 
-[![Tampermonkey](https://img.shields.io/badge/Tampermonkey-Supported-brightgreen)](https://www.tampermonkey.net/)
-[![GitHub release](https://img.shields.io/github/v/release/belamadar/mu-moodle-tweaks)](https://github.com/belamadar/mu-moodle-tweaks/releases)
-[![GitHub issues](https://img.shields.io/github/issues/belamadar/mu-moodle-tweaks)](https://github.com/belamadar/mu-moodle-tweaks/issues)
-
-A lightweight userscript to improve the usability and aesthetics of the Moodle interface at Maynooth University. This script provides features like hiding timeline items, marking tasks as done, and various UI tweaks to make your Moodle experience smoother.
+A userscript that tidies up [Maynooth University Moodle](https://moodle.maynoothuniversity.ie/). It is unofficial and not connected to the university.
 
 ## Features
 
-- **Mark as Done**: Keep track of completed tasks by marking them as done.
-- **Improved Navigation**: Simplified buttons and dropdowns for easier interaction.
-- **Better UI**: Clean up large headers, remove redundant images, and streamline the overall interface.
+Each one can be switched on or off by itself. All are on at first.
 
-## Planned Features
+| Setting | What it does |
+| --- | --- |
+| **Compact navbar** | Shrinks the top bar from 120px to 36px and moves menus, drawers and page content up to match. |
+| **Compact dashboard** | Removes the "Dashboard" title and the empty space around it. "Customise this page" becomes a pencil icon in the navbar (on phones it stays a button). |
+| **Hide site alerts** | Hides site-wide announcements, except on the login page. Moodle's own messages, such as "Changes saved" and errors, still show. |
+| **Cleaner course list** | Removes the picture and shortcut buttons from each course in the list view. The card and summary views are unchanged. |
+| **Colour-code courses** | Adds a coloured edge to each course, based on its category, in the list and summary views. |
+| **Keep session alive** | Asks Moodle to extend your session every 10 minutes while a Moodle page is open. If the session ends anyway, it tells you once and stops. |
 
-- [x] Remove large header from Moodle pages
-- [x] Remove course images and adjust card layout
-- [x] Make the navigation take up less space
-- [ ] Hide unnecessary timeline items
-- [ ] Mark tasks as done and store state
-- [ ] Sync "Mark as done" state across devices using Google Drive
-- [ ] Add the ability to set custom deadlines for assignments
+> [!WARNING]
+> **Do not use "Keep session alive" on a shared or public computer.** You stay logged in for as long as a Moodle tab is open, so anyone who sits down after you can use your account. Turn it off there, and log out when you finish.
 
 ## Installation
 
-1. **Install Tampermonkey**:
-   - [Tampermonkey for Chrome](https://chrome.google.com/webstore/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo)
-   - [Tampermonkey for Firefox](https://addons.mozilla.org/en-US/firefox/addon/tampermonkey/)
-   - [Tampermonkey for Microsoft Edge](https://microsoftedge.microsoft.com/addons/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo)
+1. Install [Tampermonkey](https://www.tampermonkey.net/). In Chrome and Edge, also allow it to run user scripts in the browser's extension settings.
+2. Open [Moodle-Tweaks.user.js](https://raw.githubusercontent.com/belamadar/mu-moodle-tweaks/main/Moodle-Tweaks.user.js) and choose **Install**.
+3. Reload Moodle.
 
-2. **Install the Script**:
-   - Go to the [Moodle Tweaks Userscript GitHub page](https://github.com/belamadar/mu-moodle-tweaks).
-   - Click on the `Moodle-Tweaks.user.js` file.
-   - Click on the "Raw" button and Tampermonkey should prompt you to install the script.
+Tampermonkey installs later versions automatically.
 
-## Usage
+## Settings
 
-Once installed, the userscript will automatically apply the following enhancements to the Moodle interface:
+Use the switches in either place. Changes apply at once, in every open Moodle tab, and are remembered:
 
-- **Hide or Mark Timeline Items**: Hide irrelevant tasks or mark tasks as done with dropdown options on each timeline item.
-- **UI Cleanup**: Improved navigation and a cleaner, simpler design.
-- **Persistent Changes**: The script uses `localStorage` to remember your settings and "Mark as done" actions across sessions.
+- the **Tweaks Settings** card on the right of the Moodle dashboard
+- the Tampermonkey menu, on any Moodle page the script runs on
 
-## Contributing
+Sizes, colours and timings are in the `CONFIG` block at the top of the script. To colour another category, add its full name as Moodle shows it:
 
-Feel free to contribute by submitting issues or opening pull requests. To contribute:
+```js
+categories: {
+    'Mathematics and Statistics': 'purple',
+    'Education': 'orange',
+    'Computer Science': 'lightblue',
+},
+otherCategories: 'red', // null leaves other categories uncoloured
+```
 
-1. Fork this repository.
-2. Create a new branch for your feature or bugfix.
-3. Push your changes and submit a pull request.
+An update replaces your edits to `CONFIG`, but not your switches.
 
-## Issues & Support
+## Limitations
 
-If you encounter any bugs or have feature requests, please open an issue on the [GitHub Issues page](https://github.com/belamadar/mu-moodle-tweaks/issues).
+- It is written for the current Maynooth theme, and a theme update may break parts of it. Switch off the affected setting and [report it](https://github.com/belamadar/mu-moodle-tweaks/issues).
+- It needs a browser that supports the CSS `:has()` selector: Firefox 121, Chrome or Edge 105, Safari 15.4, or later.
+- It does not run on quiz pages, and does nothing to automate or assist with assessments. The keep-alive is therefore off there too, unless another Moodle tab is open.
+- Hidden alerts can include notices such as planned downtime.
+- Courses in the card view are not coloured, because Moodle does not show their category there.
+- The settings card is hidden while you are customising the dashboard.
+- The keep-alive cannot run while the computer is asleep.
 
-## License
+## Privacy
 
-This project is licensed under the MIT License - see the [LICENSE](https://github.com/belamadar/mu-moodle-tweaks/blob/main/LICENSE) file for details.
+The script contacts only your Moodle site, and only for the keep-alive. Your settings are stored by Tampermonkey in your browser.
+
+## Licence
+
+[GNU General Public License v3.0](LICENSE)

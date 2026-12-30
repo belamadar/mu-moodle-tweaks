@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Moodle Tweaks
 // @namespace    https://github.com/belamadar/mu-moodle-tweaks
-// @version      3.0.0
+// @version      3.1.0
 // @description  Compact navbar, hidden alerts, a cleaner colour-coded course list and session keep-alive for Maynooth University Moodle
 // @author       belamadar
 // @license      GPL-3.0
@@ -51,14 +51,6 @@
 
         courseColours: {
             borderWidth: 10, // px
-            // Full category names as Moodle shows them. Case is ignored. Names must
-            // match completely: "Education" must not also catch "Adult Education".
-            categories: {
-                'Mathematics and Statistics': 'purple',
-                'Education': 'orange',
-                'Computer Science': 'lightblue',
-            },
-            otherCategories: 'red', // null leaves other categories uncoloured
         },
 
         keepAlive: {
@@ -286,38 +278,119 @@
 
     // -------------------------------------------------------- Course colours
 
+    const COLOURS_KEY = 'categoryColours'; // saved as { 'Category name': '#rrggbb' }
+
+    function randomColour() {
+        const hue = Math.random() * 360;
+        const lightness = 0.35 + Math.random() * 0.25;
+        const chroma = 0.7 * Math.min(lightness, 1 - lightness);
+        const channel = (n) => {
+            const k = (n + hue / 30) % 12;
+            const value = lightness - chroma * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+            return Math.round(value * 255).toString(16).padStart(2, '0');
+        };
+        return `#${channel(0)}${channel(8)}${channel(4)}`;
+    }
+
+    /** The random colour, out of a handful, whose hue is furthest from those in use. */
+    function distinctColour(used) {
+        const hue = (hex) => {
+            const [red, green, blue] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+            return Math.atan2(Math.sqrt(3) * (green - blue), 2 * red - green - blue);
+        };
+        const nearest = (colour) => Math.min(...used.map(
+            (other) => 1 - Math.cos(hue(colour) - hue(other))
+        ));
+        return Array.from({ length: 30 }, randomColour)
+            .reduce((best, colour) => (nearest(colour) > nearest(best) ? colour : best));
+    }
+
     function courseColoursFeature() {
-        const { borderWidth, categories, otherCategories } = CONFIG.courseColours;
-        const normalise = (name) => name.trim().replace(/\s+/g, ' ').toLowerCase();
-        const colours = new Map(
-            Object.entries(categories).map(([name, colour]) => [normalise(name), colour])
-        );
         // Moodle's border-0 class is !important, so this has to be too.
         const style = cssFeature(`
             .block_myoverview .course-listitem[data-mt-coloured] {
-                border-left: ${borderWidth}px solid var(--mt-category-colour) !important;
+                border-left: ${CONFIG.courseColours.borderWidth}px solid var(--mt-category-colour) !important;
             }
         `);
+        const load = () => new Map(Object.entries(GM_getValue(COLOURS_KEY, {})));
+        const save = () => GM_setValue(COLOURS_KEY, Object.fromEntries(colours));
+        let colours = load();
+        let enabled = false;
+        let panel = null; // the collapsible list on the settings card
+        const inputs = new Map(); // category name -> its colour input in the panel
 
         function colourCourses() {
+            const courses = [];
             for (const item of document.querySelectorAll('.block_myoverview .course-listitem')) {
                 const category = item.querySelector('.categoryname');
-                const colour = category
-                    && (colours.get(normalise(category.textContent)) || otherCategories);
-                if (colour) {
-                    item.style.setProperty('--mt-category-colour', colour);
-                    item.setAttribute('data-mt-coloured', '');
+                const name = category && category.textContent.trim().replace(/\s+/g, ' ');
+                if (name) {
+                    courses.push([item, name]);
                 }
             }
+            if (courses.some(([, name]) => !colours.has(name))) {
+                colours = load(); // another tab may have added it already
+                for (const [, name] of courses) {
+                    if (!colours.has(name)) {
+                        colours.set(name, distinctColour([...colours.values()]));
+                    }
+                }
+                save();
+            }
+            for (const [item, name] of courses) {
+                item.style.setProperty('--mt-category-colour', colours.get(name));
+                item.setAttribute('data-mt-coloured', '');
+            }
+            updatePanel();
+        }
+
+        function colourRow(name) {
+            const input = element('input', 'me-2 p-0');
+            input.type = 'color';
+            input.style.cssText = 'flex:none;width:2.1875rem;height:1.5rem;cursor:pointer';
+            // "input" fires while choosing, for a live preview; "change" fires when done.
+            input.addEventListener('input', () => {
+                colours.set(name, input.value);
+                colourCourses();
+            });
+            input.addEventListener('change', () => {
+                colours = load().set(name, input.value);
+                save();
+                colourCourses();
+            });
+            inputs.set(name, input);
+            return element('label', 'd-flex align-items-center mb-1', input, name);
+        }
+
+        function updatePanel() {
+            if (!panel) {
+                return;
+            }
+            panel.hidden = !enabled;
+            // Rebuild only for a new category, as that would close an open colour picker.
+            if ([...colours.keys()].some((name) => !inputs.has(name))) {
+                const names = [...colours.keys()].sort((a, b) => a.localeCompare(b));
+                panel.lastChild.replaceChildren(...names.map(colourRow));
+            }
+            inputs.forEach((input, name) => {
+                input.value = colours.get(name);
+            });
         }
 
         // Moodle rebuilds the list on paging, sorting, filtering and searching.
         const observer = new MutationObserver(colourCourses);
-        let enabled = false;
+
+        GM_addValueChangeListener(COLOURS_KEY, (key, before, after, remote) => {
+            if (remote && enabled) {
+                colours = load();
+                colourCourses();
+            }
+        });
 
         return {
             enable() {
                 enabled = true;
+                colours = load();
                 style.enable();
                 whenDomReady(() => {
                     if (!enabled) {
@@ -333,6 +406,17 @@
                 enabled = false;
                 observer.disconnect();
                 style.disable();
+                updatePanel();
+            },
+            /** The part of the settings card that goes under this feature's switch. */
+            createPanel() {
+                const summary = element('summary', 'mb-1', 'Category colours');
+                panel = element('details', 'mb-2', summary,
+                    element('div', '', 'Categories appear here once your courses have loaded.'));
+                panel.id = 'mt-category-colours';
+                panel.style.paddingLeft = '2.6875rem'; // lines up with the switch labels
+                updatePanel();
+                return panel;
             },
         };
     }
@@ -491,7 +575,7 @@
         const title = element('h3', 'h5 card-title', 'Tweaks Settings');
         title.id = 'mt-settings-title';
 
-        const rows = FEATURES.map((feature) => {
+        const rows = FEATURES.flatMap((feature) => {
             const input = element('input', 'custom-control-input');
             input.type = 'checkbox';
             input.id = `mt-switch-${feature.key}`;
@@ -500,7 +584,8 @@
             feature.input = input;
             const label = element('label', 'custom-control-label', feature.label);
             label.htmlFor = input.id;
-            return element('div', 'custom-control custom-switch mb-2', input, label);
+            const row = element('div', 'custom-control custom-switch mb-2', input, label);
+            return feature.createPanel ? [row, feature.createPanel()] : [row];
         });
 
         const card = element('section', 'block card mb-3',

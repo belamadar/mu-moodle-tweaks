@@ -12,7 +12,7 @@ Each one can be switched on or off by itself. All are on at first.
 | **Compact dashboard** | Removes the "Dashboard" title and the empty space around it. "Customise this page" becomes a pencil icon in the navbar (on phones it stays a button). |
 | **Hide site alerts** | Hides site-wide announcements, except on the login page. Moodle's own messages, such as "Changes saved" and errors, still show. |
 | **Cleaner course list** | Removes the picture and shortcut buttons from each course in the list view. The card and summary views are unchanged. |
-| **Colour-code courses** | Adds a coloured edge to each course, based on its category, in the list and summary views. |
+| **Colour-code courses** | Adds a coloured edge to each course, based on its category, in the list and summary views. You can [choose the colours](#category-colours). |
 | **Keep session alive** | Asks Moodle to extend your session every 10 minutes while a Moodle page is open. If the session ends anyway, it tells you once and stops. |
 
 > [!WARNING]
@@ -33,18 +33,13 @@ Use the switches in either place. Changes apply at once, in every open Moodle ta
 - the **Tweaks Settings** card on the right of the Moodle dashboard
 - the Tampermonkey menu, on any Moodle page the script runs on
 
-Sizes, colours and timings are in the `CONFIG` block at the top of the script. To colour another category, add its full name as Moodle shows it:
+### Category colours
 
-```js
-categories: {
-    'Mathematics and Statistics': 'purple',
-    'Education': 'orange',
-    'Computer Science': 'lightblue',
-},
-otherCategories: 'red', // null leaves other categories uncoloured
-```
+Open **Category colours** under "Colour-code courses" on the settings card. It lists every category found among your courses. Each gets a random colour the first time it is seen, and keeps it. Click a colour to choose your own.
 
-An update replaces your edits to `CONFIG`, but not your switches.
+### Advanced
+
+Sizes and timings are in the `CONFIG` block at the top of the script. An update replaces your edits to `CONFIG`, but not your switches or category colours.
 
 ## Limitations
 

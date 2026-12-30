@@ -12,7 +12,8 @@ Each one can be switched on or off by itself. All are on at first.
 | **Compact dashboard** | Removes the "Dashboard" title and the empty space around it. "Customise this page" becomes a pencil icon in the navbar (on phones it stays a button). |
 | **Hide site alerts** | Hides site-wide announcements, except on the login page. Moodle's own messages, such as "Changes saved" and errors, still show. |
 | **Cleaner course list** | Removes the picture and shortcut buttons from each course in the list view. The card and summary views are unchanged. |
-| **Colour-code courses** | Adds a coloured edge to each course, based on its category, in the list and summary views. You can [choose the colours](#category-colours). |
+| **Tidy course titles** | Splits titles like `AB123[A] — Example Module (2026-27:Year-long)` into module code, name and semester, in the list and summary views. Lets you [rename courses](#course-names). |
+| **Colour-code courses** | Adds a coloured edge to each course, based on its category, in the list and summary views. Timeline entries, recently accessed items and the "My courses" menu get the same colours. You can [choose the colours](#category-colours). |
 | **Keep session alive** | Asks Moodle to extend your session every 10 minutes while a Moodle page is open. If the session ends anyway, it tells you once and stops. |
 
 > [!WARNING]
@@ -37,9 +38,15 @@ Use the switches in either place. Changes apply at once, in every open Moodle ta
 
 Open **Category colours** under "Colour-code courses" on the settings card. It lists every category found among your courses. Each gets a random colour the first time it is seen, and keeps it. Click a category to choose another from the 256 xterm colours, and click it again to close the palette.
 
+The timeline, recent items and "My courses" menu do not say which category a course is in. The script uses what it has seen in your course list. For other courses it goes by the letters of the module code: if all your CS modules are in Computer Science, other CS modules get that colour too. If it cannot tell, it adds no colour. To teach it more courses, set the course overview filter to **All** once.
+
+### Course names
+
+To rename a course, open its ⋮ menu in the course list and choose **Rename course**. Press Enter to save or Escape to cancel. Save an empty name to go back to the original. Only you see the new name, and only in the course list. The full title shows when you hover over it.
+
 ### Advanced
 
-Sizes and timings are in the `CONFIG` block at the top of the script. An update replaces your edits to `CONFIG`, but not your switches or category colours.
+Sizes and timings are in the `CONFIG` block at the top of the script. An update replaces your edits to `CONFIG`, but not your switches, colours or course names.
 
 ## Limitations
 
@@ -53,7 +60,7 @@ Sizes and timings are in the `CONFIG` block at the top of the script. An update 
 
 ## Privacy
 
-The script contacts only your Moodle site, and only for the keep-alive. Your settings are stored by Tampermonkey in your browser.
+The script contacts only your Moodle site, and only for the keep-alive. Tampermonkey stores your settings in your browser, along with the titles and categories of the courses you have seen in your course list.
 
 ## Licence
 

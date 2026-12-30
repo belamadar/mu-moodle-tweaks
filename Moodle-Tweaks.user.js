@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Moodle Tweaks
 // @namespace    https://github.com/belamadar/mu-moodle-tweaks
-// @version      3.2.0
+// @version      3.3.0
 // @description  Compact navbar, hidden alerts, a cleaner colour-coded course list and session keep-alive for Maynooth University Moodle
 // @author       belamadar
 // @license      GPL-3.0
@@ -33,6 +33,7 @@
             compactDashboard: true,
             hideAlerts: true,
             cleanCourseList: true,
+            tidyTitles: true,
             courseColours: true,
             keepAlive: true,
         },
@@ -50,7 +51,8 @@
         },
 
         courseColours: {
-            borderWidth: 10, // px
+            borderWidth: 10, // px, on the course list
+            accentWidth: 4, // px, in the timeline, recent items and menu
         },
 
         keepAlive: {
@@ -276,9 +278,203 @@
         }
     `;
 
+    // -------------------------------------------------------- Course titles
+
+    const COURSE_LINK = '.block_myoverview .course-listitem a.coursename';
+
+    /** The text node holding a course's title, among the link's icons and hidden labels. */
+    function titleNode(link) {
+        return [...link.childNodes].find((node) => node.nodeType === 3 && node.data.trim());
+    }
+
+    /** A course's title as Moodle gives it, tidied or not. */
+    function fullTitle(link) {
+        const node = titleNode(link);
+        return node ? node.data.trim().replace(/\s+/g, ' ') : link.title;
+    }
+
+    const courseId = (link) => new URL(link.href).searchParams.get('id');
+
+    /** Splits "AB123[A] — Example Module (2026-27:Year-long)" into its parts. */
+    function parseTitle(title) {
+        const match = title.match(/^(.+?)\s+[—–-]\s+(.+?)(?:\s+\((\d{4}-\d{2})(?::\s*([^()]+))?\))?$/);
+        if (!match) {
+            return { code: '', name: title, year: '', semester: '' };
+        }
+        const [, code, name, year = '', semester = ''] = match;
+        return { code: code.replace(/\[\w+\]$/, ''), name, year, semester };
+    }
+
+    function tidyTitlesFeature() {
+        const NAMES_KEY = 'courseNames'; // saved as { courseId: 'My name' }
+        const style = cssFeature(`
+            .block_myoverview .course-listitem:has(.mt-tidy) { padding: 0.25rem 1rem !important; }
+            .block_myoverview .course-info-container:has(.mt-tidy) {
+                display: flex; flex-direction: column; flex: 1 1 0; min-width: 0;
+                container-type: inline-size;
+            }
+            .course-info-container > :not(.mt-tidy, .mt-rename) { order: 1; }
+            ${COURSE_LINK}.mt-tidy { display: grid; grid-template-columns: auto 1fr; }
+            ${COURSE_LINK}.mt-tidy[hidden] { display: none; }
+            .mt-title { display: contents; }
+            .mt-code, .mt-term { color: #5a6570; font-size: 0.8125rem; font-weight: 500; }
+            .mt-code { grid-area: 1 / 2; }
+            .mt-tidy [data-region="favourite-icon"] { grid-area: 1 / 1; }
+            .mt-name { grid-area: 2 / 1 / auto / span 2; }
+            .mt-term { grid-area: 3 / 1 / auto / span 2; }
+            .mt-semester:not(:empty) + .mt-year:not(:empty)::before { content: "· "; }
+            .mt-rename { width: 100%; max-width: 30rem; }
+
+            /* Columns, where the course list is wide enough */
+            @container (min-width: 28rem) {
+                ${COURSE_LINK}.mt-tidy { grid-template-columns: 1.5rem 5rem 1fr auto; align-items: baseline; }
+                .mt-name { grid-area: 1 / 3; }
+                .mt-term { grid-area: 1 / 4; margin-left: 1rem; text-align: right; }
+                .course-info-container > :not(.mt-tidy) { margin-left: 6.5rem; }
+            }
+        `);
+        const originals = new Map(); // tidied title -> the text node it replaced
+        let enabled = false;
+
+        function tidy() {
+            const names = GM_getValue(NAMES_KEY, {});
+            for (const link of document.querySelectorAll(COURSE_LINK)) {
+                const node = titleNode(link);
+                if (node) {
+                    const full = fullTitle(link);
+                    const { code, year, semester } = parseTitle(full);
+                    const title = element('span', 'mt-title',
+                        element('span', 'mt-code', code), ' ',
+                        element('span', 'mt-name'), ' ',
+                        element('span', 'mt-term',
+                            element('span', 'mt-semester', semester), ' ',
+                            element('span', 'mt-year', year)));
+                    originals.set(title, node);
+                    node.replaceWith(title);
+                    link.title = full;
+                    link.classList.add('mt-tidy');
+                    addRenameItem(link);
+                }
+                const name = link.querySelector('.mt-name');
+                const wanted = names[courseId(link)] || parseTitle(link.title).name;
+                if (name.textContent !== wanted) {
+                    name.textContent = wanted;
+                }
+            }
+            // Forget courses Moodle has since removed from the page.
+            originals.forEach((node, title) => {
+                if (!title.isConnected) {
+                    originals.delete(title);
+                }
+            });
+        }
+
+        function addRenameItem(link) {
+            const menu = link.closest('.course-listitem').querySelector('.coursemenubtn ~ .dropdown-menu');
+            if (menu) {
+                const item = element('button', 'dropdown-item mt-rename-item', 'Rename course');
+                item.type = 'button';
+                item.addEventListener('click', () => rename(link));
+                menu.append(item);
+            }
+        }
+
+        /** Swaps the title for a text box. Enter or leaving it saves, Escape cancels. */
+        function rename(link) {
+            if (link.hidden) {
+                return; // already being renamed
+            }
+            const original = parseTitle(link.title).name;
+            const input = element('input', 'form-control form-control-sm mt-rename');
+            input.value = link.querySelector('.mt-name').textContent;
+            input.placeholder = original;
+            input.setAttribute('aria-label', `Name for ${link.title}. Leave empty for the original.`);
+
+            const finish = (keep) => {
+                if (!link.hidden) {
+                    return; // removing the box also makes it lose focus
+                }
+                link.hidden = false;
+                const name = input.value.trim();
+                input.remove();
+                if (keep) {
+                    const names = { ...GM_getValue(NAMES_KEY, {}) };
+                    delete names[courseId(link)];
+                    if (name && name !== original) {
+                        names[courseId(link)] = name;
+                    }
+                    GM_setValue(NAMES_KEY, names);
+                    tidy();
+                }
+            };
+            input.addEventListener('blur', () => finish(true));
+            input.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' || event.key === 'Escape') {
+                    event.preventDefault();
+                    finish(event.key === 'Enter');
+                    link.focus();
+                }
+            });
+            link.hidden = true;
+            link.after(input);
+            input.focus();
+            input.select();
+        }
+
+        const observer = new MutationObserver(tidy);
+
+        GM_addValueChangeListener(NAMES_KEY, (key, before, after, remote) => {
+            if (remote && enabled) {
+                tidy();
+            }
+        });
+
+        return {
+            enable() {
+                enabled = true;
+                style.enable();
+                whenDomReady(() => {
+                    if (!enabled) {
+                        return;
+                    }
+                    tidy();
+                    for (const block of document.querySelectorAll('.block_myoverview')) {
+                        observer.observe(block, { childList: true, subtree: true });
+                    }
+                });
+            },
+            disable() {
+                enabled = false;
+                observer.disconnect();
+                style.disable();
+                document.querySelectorAll('.mt-rename, .mt-rename-item').forEach((node) => node.remove());
+                originals.forEach((node, title) => {
+                    const link = title.parentElement;
+                    title.replaceWith(node);
+                    if (link) {
+                        link.classList.remove('mt-tidy');
+                        link.removeAttribute('title');
+                        link.hidden = false;
+                    }
+                });
+                originals.clear();
+            },
+        };
+    }
+
     // -------------------------------------------------------- Course colours
 
     const COLOURS_KEY = 'categoryColours'; // saved as { 'Category name': '#rrggbb' }
+
+    // Only the course list says which category a course is in, so what it shows is
+    // remembered for the places that do not: { courseId: [full title, category] }
+    const COURSES_KEY = 'courses';
+
+    /** The subject letters of a module code: "CS" for "CS100[A]" or "MC:CS PROJECT". */
+    function subjectOf(title) {
+        const match = title.match(/^(?:[A-Z]+:)?([A-Z]{2,})/);
+        return match && match[1];
+    }
 
     /** The hex value of an xterm colour number, 0 to 255. */
     function xtermHex(number) {
@@ -352,6 +548,9 @@
             .block_myoverview .course-listitem[data-mt-coloured] {
                 border-left: ${CONFIG.courseColours.borderWidth}px solid var(--mt-category-colour) !important;
             }
+            [data-mt-accent] {
+                box-shadow: inset ${CONFIG.courseColours.accentWidth}px 0 0 var(--mt-category-colour) !important;
+            }
             .mt-category {
                 display: flex; align-items: center; width: 100%; padding: 0.125rem 0;
                 border: 0; background: none; color: inherit; text-align: left;
@@ -376,8 +575,61 @@
         let enabled = false;
         let panel = null; // the collapsible list on the settings card
         const swatches = new Map(); // category name -> its swatch in the panel
+        const BLOCKS = '.block_myoverview, .block_timeline, .block_recentlyaccesseditems';
         let palette = null; // built on first use, then moved to the category being edited
         let editing = null; // name of that category, or null while the palette is closed
+
+        let known = GM_getValue(COURSES_KEY, {});
+
+        function rememberCourses(courses) {
+            const seen = {};
+            for (const [item, category] of courses) {
+                const link = item.querySelector('a.coursename');
+                seen[courseId(link)] = [fullTitle(link), category];
+            }
+            const isNew = ([id, course]) => String(known[id]) !== String(course);
+            if (Object.entries(seen).some(isNew)) {
+                known = { ...GM_getValue(COURSES_KEY, {}), ...seen };
+                GM_setValue(COURSES_KEY, known);
+            }
+        }
+
+        /** Marks timeline entries, recent items and "My courses" links. */
+        function colourElsewhere() {
+            const byTitle = new Map(Object.values(known));
+            const bySubject = new Map();
+            byTitle.forEach((category, title) => {
+                const subject = subjectOf(title);
+                // A subject found in two categories says nothing, so it maps to null.
+                const clash = bySubject.has(subject) && bySubject.get(subject) !== category;
+                bySubject.set(subject, clash ? null : category);
+            });
+
+            const mark = (node, category) => {
+                const colour = colours.get(category);
+                node.toggleAttribute('data-mt-accent', Boolean(colour));
+                if (colour) {
+                    node.style.setProperty('--mt-category-colour', colour);
+                }
+            };
+            const markByTitle = (node, small) => {
+                // The timeline puts "Assignment is due · " before the course title.
+                const title = small ? small.textContent.trim().replace(/\s+/g, ' ').split(' · ').pop() : '';
+                mark(node, byTitle.get(title) || bySubject.get(subjectOf(title)));
+            };
+
+            for (const entry of document.querySelectorAll('.block_timeline .timeline-event-list-item')) {
+                markByTitle(entry, entry.querySelector('.event-name-container small'));
+            }
+            for (const entry of document.querySelectorAll('.block_recentlyaccesseditems .card[role="listitem"]')) {
+                markByTitle(entry, entry.querySelector('small'));
+            }
+            const menus = ':is(.primary-navigation, .drawer-primary) a[href*="/course/view.php?id="]';
+            for (const link of document.querySelectorAll(menus)) {
+                const course = known[courseId(link)];
+                mark(link, course ? course[1] : bySubject.get(subjectOf(link.textContent.trim())));
+            }
+        }
 
         function colourCourses() {
             const courses = [];
@@ -401,6 +653,8 @@
                 item.style.setProperty('--mt-category-colour', colours.get(name));
                 item.setAttribute('data-mt-coloured', '');
             }
+            rememberCourses(courses);
+            colourElsewhere();
             updatePanel();
         }
 
@@ -506,7 +760,7 @@
                         return;
                     }
                     colourCourses();
-                    for (const block of document.querySelectorAll('.block_myoverview')) {
+                    for (const block of document.querySelectorAll(BLOCKS)) {
                         observer.observe(block, { childList: true, subtree: true });
                     }
                 });
@@ -653,6 +907,7 @@
         { key: 'compactDashboard', label: 'Compact dashboard', ...compactDashboardFeature() },
         { key: 'hideAlerts', label: 'Hide site alerts', ...cssFeature(ALERTS_CSS) },
         { key: 'cleanCourseList', label: 'Cleaner course list', ...cssFeature(COURSE_LIST_CSS) },
+        { key: 'tidyTitles', label: 'Tidy course titles', ...tidyTitlesFeature() },
         { key: 'courseColours', label: 'Colour-code courses', ...courseColoursFeature() },
         { key: 'keepAlive', label: 'Keep session alive', ...keepAliveFeature() },
     ];
